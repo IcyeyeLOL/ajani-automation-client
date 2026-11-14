@@ -3,7 +3,8 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
-import type { AdminActionState } from "@/app/admin/action-state";
+import { clerkClient, type User } from "@clerk/nextjs/server";
+import type { AdminActionState, BuildRegistrationLookupState } from "@/app/admin/action-state";
 import { requireAdminClerkUser } from "@/lib/admin/clerk";
 import { consumeAdminLoginAllowance } from "@/lib/admin/login-throttle";
 import {
@@ -37,6 +38,7 @@ import { connectorMessage, isConnectorId, syncConnector } from "@/lib/connectors
 import { clearSampleModeCookie, isSampleMode, setSampleModeCookie } from "@/lib/admin/sample-mode";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { buildStatusLabel, parseAjaniBuildPost, type AjaniBuildPost } from "@/lib/builds/conversation";
+import { parseBuildWorkspaceUrl } from "@/lib/builds/workspace-url";
 import { appUrl, recordBuildMessageEmail, sendBuildMessageEmail } from "@/lib/notifications/build-message";
 import { adminReturnPath } from "@/lib/admin/return-path";
 
@@ -560,6 +562,143 @@ function amount(value: number, metric: LoggedMetric) {
   const label = shortMetricLabel(metric.label);
   const words = /^[A-Z]{2}/.test(label) ? label : `${label.charAt(0).toLowerCase()}${label.slice(1)}`;
   return `${formatMetricValue(value, metric.unit).replace(/ h$/, "")} ${words}`;
+}
+
+export async function saveBuildWorkspaceAction(_state: AdminActionState, formData: FormData): Promise<AdminActionState> {
+  const access = await authorizeAdminAction();
+  if (access.status === "refused") return access.state;
+  const refused = await refusedInSampleMode(formData);
+  if (refused) return refused;
+
+  const buildId = z.guid().safeParse(formData.get("buildId"));
+  if (!buildId.success) return { status: "error", message: "This build could not be found. Refresh the page." };
+
+  const input = formData.get("workspaceUrl");
+  if (typeof input !== "string") return { status: "error", message: "Enter the workspace URL or clear the field to remove it." };
+  const workspaceUrl = parseBuildWorkspaceUrl(input);
+  if (input.trim() && !workspaceUrl) {
+    return { status: "error", message: "Enter a full HTTPS workspace URL without sign-in credentials." };
+  }
+
+  try {
+    const admin = createSupabaseAdminClient();
+    const { data, error } = await admin.from("build_requests").update({ workspace_url: workspaceUrl })
+      .eq("id", buildId.data).select("id").maybeSingle();
+    if (error) throw error;
+    if (!data) return { status: "error", message: "This build could not be found. Refresh the page." };
+  } catch (error) {
+    console.error("Build workspace save failed", { buildId: buildId.data, message: error instanceof Error ? error.message : "unknown" });
+    return { status: "error", message: "The workspace link could not be saved. Try again in a moment." };
+  }
+
+  revalidatePath(`/admin/builds/${buildId.data}`);
+  revalidatePath("/admin/builds");
+  revalidatePath("/portal", "layout");
+  return { status: "success", message: workspaceUrl ? "Workspace link saved." : "Workspace link removed." };
+}
+
+const registrationEmail = z.string().trim().toLowerCase().pipe(z.email());
+
+function hasVerifiedRegistrationEmail(user: User, email: string) {
+  return user.emailAddresses.some((address) => address.verification?.status === "verified" && address.emailAddress.toLowerCase() === email);
+}
+
+export async function findBuildRegistrationWorkspaceAction(_state: BuildRegistrationLookupState, formData: FormData): Promise<BuildRegistrationLookupState> {
+  const access = await authorizeAdminAction();
+  if (access.status === "refused") return access.state;
+  const refused = await refusedInSampleMode(formData);
+  if (refused) return refused;
+  const email = registrationEmail.safeParse(formData.get("email"));
+  if (!email.success) return { status: "error", message: "Enter the client’s Ajani sign-in email." };
+
+  try {
+    const admin = createSupabaseAdminClient();
+    const pattern = email.data.replace(/[\\%_]/g, "\\$&");
+    const { data: profiles, error: profileError } = await admin.from("profiles").select("id").ilike("email", pattern)
+      .is("deleted_at", null).limit(2);
+    if (profileError) throw profileError;
+    if (profiles.length !== 1) return { status: "error", message: "No unique active profile found. Confirm the sign-in email and have the client open their Ajani portal first." };
+    const clientId = String(profiles[0].id);
+    const clerk = await clerkClient();
+    const user = await clerk.users.getUser(clientId);
+    if (!(hasVerifiedRegistrationEmail(user, email.data))) return { status: "error", message: "Ask the client to verify this email in Ajani before linking a build." };
+
+    const { data: memberships, error } = await admin.from("organization_members")
+      .select("organizations!inner(id,business_name,clerk_organization_id)")
+      .eq("user_id", clientId)
+      .is("deleted_at", null)
+      .is("organizations.archived_at", null)
+      .not("organizations.clerk_organization_id", "is", null)
+      .overrideTypes<{ organizations: { id: string; business_name: string; clerk_organization_id: string } }[], { merge: false }>();
+    if (error) throw error;
+    const workspaces = memberships.map(({ organizations }) => ({
+      id: organizations.id,
+      label: organizations.business_name,
+      clerkId: organizations.clerk_organization_id,
+    }));
+    if (!workspaces.length) return { status: "error", message: "This client has no active workspace. Ask them to open their Ajani portal first." };
+    return { status: "success", message: "Choose the workspace that should receive the build.", email: email.data, clientId, workspaces };
+  } catch (error) {
+    console.error("Build registration workspace lookup failed", { message: error instanceof Error ? error.message : "unknown" });
+    return { status: "error", message: "The client workspace lookup failed. Try again in a moment." };
+  }
+}
+
+const liveBuildRegistration = z.object({
+  buildId: z.guid(),
+  clientId: z.string().regex(/^user_[A-Za-z0-9]+$/),
+  organizationId: z.guid(),
+  email: registrationEmail,
+  title: z.string().trim().min(1).max(160),
+  scope: z.string().trim().max(4000),
+});
+
+export async function registerLiveBuildAction(_state: AdminActionState, formData: FormData): Promise<AdminActionState> {
+  const access = await authorizeAdminAction();
+  if (access.status === "refused") return access.state;
+  const refused = await refusedInSampleMode(formData);
+  if (refused) return refused;
+
+  const parsed = liveBuildRegistration.safeParse(Object.fromEntries(formData));
+  const workspaceUrl = parseBuildWorkspaceUrl(formData.get("workspaceUrl"));
+  if (!parsed.success || !workspaceUrl) return { status: "error", message: "Confirm the client workspace, build name and HTTPS workspace URL." };
+  const { buildId, clientId, email, organizationId, scope, title } = parsed.data;
+
+  try {
+    const admin = createSupabaseAdminClient();
+    const { data: organization, error: organizationError } = await admin.from("organizations").select("clerk_organization_id")
+      .eq("id", organizationId).is("archived_at", null).maybeSingle();
+    if (organizationError) throw organizationError;
+    const clerkId = organization?.clerk_organization_id;
+    if (typeof clerkId !== "string" || !clerkId) return { status: "error", message: "This workspace is no longer active. Look up the client again." };
+    const clerk = await clerkClient();
+    const [user, memberships] = await Promise.all([
+      clerk.users.getUser(clientId),
+      clerk.organizations.getOrganizationMembershipList({ organizationId: clerkId, userId: [clientId], limit: 1 }),
+    ]);
+    if (!hasVerifiedRegistrationEmail(user, email) || !memberships.data.some((entry) => entry.organization.id === clerkId)) {
+      return { status: "error", message: "The client’s verified email or workspace access changed. Look up the client again." };
+    }
+    const { error } = await admin.rpc("register_live_build", {
+      p_build_id: buildId,
+      p_client_id: clientId,
+      p_organization_id: organizationId,
+      p_clerk_organization_id: clerkId,
+      p_email: email,
+      p_title: title,
+      p_scope: scope,
+      p_workspace_url: workspaceUrl,
+      p_actor: access.userId,
+    });
+    if (error?.message.includes("client_workspace_not_found")) return { status: "error", message: "The client no longer has access to that workspace. Look up the email again." };
+    if (error) throw error;
+  } catch (error) {
+    console.error("Live build registration failed", { buildId, message: error instanceof Error ? error.message : "unknown" });
+    return { status: "error", message: "The build could not be registered. Try again in a moment." };
+  }
+  revalidatePath("/admin/builds");
+  revalidatePath("/portal", "layout");
+  redirect(`/admin/builds/${buildId}`);
 }
 
 /**

@@ -83,6 +83,7 @@ export function sampleBuildWorkspace(now = new Date()): SampleBuildWorkspace {
         created_by: "sample-dana",
         title: "Review requests after cleanings",
         status: "live",
+        workspace_url: "https://example.com/",
         quoted_amount_cents: 90_000,
         created_at: at(40),
         updated_at: at(6),

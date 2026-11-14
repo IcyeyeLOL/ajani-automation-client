@@ -14,6 +14,7 @@ import {
   type ConversationState,
 } from "@/lib/builds/conversation";
 import { sampleBuildWorkspace, type SampleBuildWorkspace } from "@/lib/builds/sample";
+import { parseBuildWorkspaceUrl } from "@/lib/builds/workspace-url";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 
 type Row = Record<string, unknown>;
@@ -76,11 +77,12 @@ export type AdminBuildDetail = {
   threadTotal: number;
   title: string;
   transcript: string;
+  workspaceUrl: string | null;
 };
 
 export type AdminBuildDetailResult = { status: "available" | "unavailable"; detail: AdminBuildDetail | null };
 
-const BUILD_COLUMNS = "id,organization_id,created_by,title,status,quoted_amount_cents,created_at,updated_at,transcript,extracted_context,plain_language_scope";
+const BUILD_COLUMNS = "id,organization_id,created_by,title,status,quoted_amount_cents,created_at,updated_at,transcript,extracted_context,plain_language_scope,workspace_url";
 const MESSAGE_COLUMNS = "id,seq,build_request_id,author_role,kind,body,link_url,link_label,created_at";
 const LIST_COLUMNS = `organization_id,created_by,title,status,updated_at,${BUILD_STATE_COLUMNS}`;
 const THREAD_LIMIT = 300;
@@ -238,6 +240,7 @@ export function shapeAdminBuildDetail(input: { activeMember?: boolean; build: Ro
     summary: text(record(context.emailBrief).overview) || text(record(context.developmentBrief).desiredOutcome) || text(record(context.demand).summary),
     scope: text(input.build.plain_language_scope),
     transcript: text(input.build.transcript),
+    workspaceUrl: parseBuildWorkspaceUrl(input.build.workspace_url),
     price: cents > 0 ? new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(cents / 100) : null,
     client: {
       business: text(input.organization?.business_name) || "Client workspace",

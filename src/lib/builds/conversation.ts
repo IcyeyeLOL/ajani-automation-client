@@ -7,7 +7,7 @@ import { z } from "zod";
 
 export const BUILD_MESSAGE_MAX_LENGTH = 4_000;
 export const BUILD_LINK_LABEL_MAX_LENGTH = 80;
-const BUILD_LINK_MAX_LENGTH = 2_000;
+export const BUILD_LINK_MAX_LENGTH = 2_000;
 
 /** The stages Ajani moves a build through by hand. Quotes and payments move on their own. */
 export const DELIVERY_STAGES = [

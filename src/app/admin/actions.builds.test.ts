@@ -24,7 +24,7 @@ vi.mock("@/lib/admin/session", () => ({
 }));
 vi.mock("@/lib/supabase/admin", () => ({ createSupabaseAdminClient: () => ({ rpc: mocks.rpc, from: mocks.from }) }));
 
-import { postBuildUpdateAction } from "@/app/admin/actions";
+import { postBuildUpdateAction, saveBuildWorkspaceAction } from "@/app/admin/actions";
 import { initialAdminActionState } from "@/app/admin/action-state";
 
 const buildId = "21000000-0000-4000-8000-000000000001";
@@ -186,5 +186,39 @@ describe("posting on a client build", () => {
     mocks.authorizeAdminAction.mockResolvedValueOnce({ status: "refused", state: { status: "error", message: "Press save again." } });
     expect(await postBuildUpdateAction(initialAdminActionState, form({ buildId, body: "Hi" }))).toEqual({ status: "error", message: "Press save again." });
     expect(mocks.rpc).not.toHaveBeenCalled();
+  });
+
+  it("saves and removes the canonical workspace URL for the selected build", async () => {
+    const maybeSingle = vi.fn().mockResolvedValue({ data: { id: buildId }, error: null });
+    const select = vi.fn(() => ({ maybeSingle }));
+    const eq = vi.fn(() => ({ select }));
+    const update = vi.fn(() => ({ eq }));
+    mocks.from.mockReturnValue({ update });
+
+    const save = await saveBuildWorkspaceAction(initialAdminActionState, form({ buildId, workspaceUrl: " https://Workspace.Example.com " }));
+    expect(save.status).toBe("success");
+    expect(mocks.from).toHaveBeenCalledWith("build_requests");
+    expect(update).toHaveBeenCalledWith({ workspace_url: "https://workspace.example.com/" });
+    expect(eq).toHaveBeenCalledWith("id", buildId);
+    expect(mocks.revalidatePath).toHaveBeenCalledWith("/portal", "layout");
+
+    const remove = await saveBuildWorkspaceAction(initialAdminActionState, form({ buildId, workspaceUrl: "" }));
+    expect(remove.status).toBe("success");
+    expect(update).toHaveBeenLastCalledWith({ workspace_url: null });
+  });
+
+  it("rejects missing, unsafe, or sample workspace input before opening the database", async () => {
+    const cases: Record<string, string>[] = [
+      { buildId },
+      { buildId, workspaceUrl: "https://user:pass@workspace.example.com" },
+      { buildId, workspaceUrl: "http://workspace.example.com" },
+      { buildId, workspaceUrl: "https://workspace.example.com", sample: "1" },
+    ];
+    for (const fields of cases) {
+      expect((await saveBuildWorkspaceAction(initialAdminActionState, form(fields))).status).toBe("error");
+    }
+    mocks.authorizeAdminAction.mockResolvedValueOnce({ status: "refused", state: { status: "error", message: "Press save again." } });
+    expect((await saveBuildWorkspaceAction(initialAdminActionState, form({ buildId, workspaceUrl: "https://workspace.example.com" }))).status).toBe("error");
+    expect(mocks.from).not.toHaveBeenCalled();
   });
 });

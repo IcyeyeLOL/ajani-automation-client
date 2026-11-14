@@ -26,8 +26,8 @@ export default async function BuildsPage({ searchParams }: PageProps<"/portal/bu
     <header className={styles.pageHeader}>
       <div>
         <p className={styles.eyebrow}>Requests / Build history</p>
-        <h1>Every request, clearly kept.</h1>
-        <span>The original brief, approved route, decisions, delivery status, and any live system stay connected.</span>
+        <h1>Your builds</h1>
+        <span>See delivery progress, review updates, and open available build workspaces.</span>
       </div>
       <Link className={styles.headerAction} href="/record">New request <i aria-hidden="true">→</i></Link>
     </header>
@@ -52,15 +52,15 @@ export default async function BuildsPage({ searchParams }: PageProps<"/portal/bu
     {!data.available ? <div className={styles.dataNotice} role="status"><i /><span>Request history is temporarily unavailable. Your saved work has not been lost.</span></div> : null}
 
     {builds.length ? <section aria-label="Build requests" className={styles.requestList}>
-      {builds.map((build, index) => {
+      {builds.map((build) => {
         const progressStyle = { "--portal-progress": build.progress + "%" } as CSSProperties;
         return <Link className={styles.requestCard} href={"/portal/builds/" + build.id} key={build.id}>
-          <div className={styles.requestIndex}>{String(index + 1).padStart(2, "0")}</div>
           <div className={styles.requestCardMain}>
             <div className={styles.requestCardHead}>
               <span className={styles.requestCardPills}>
                 <span className={styles.statusPill} data-status={build.status}><i />{build.statusLabel}</span>
                 {build.openQuestions ? <span className={styles.questionPill}>{build.openQuestions === 1 ? "Question for you" : `${build.openQuestions} questions for you`}</span> : null}
+                {build.workspaceUrl ? <span className={styles.workspaceBadge}>Workspace available</span> : null}
               </span>
               <small>{build.updated}</small>
             </div>
@@ -73,8 +73,10 @@ export default async function BuildsPage({ searchParams }: PageProps<"/portal/bu
             </div>
           </div>
           <div className={styles.requestCardSide}>
-            <span>{build.progress}%</span>
-            <div className={styles.progress} style={progressStyle}><i /></div>
+            {build.status !== "cancelled" ? <>
+              <span>{build.progress}%</span><small> stage estimate</small>
+              <div aria-label="Estimated delivery progress" aria-valuenow={build.progress} className={styles.progress} role="progressbar" style={progressStyle}><i /></div>
+            </> : null}
             <p>{build.nextStep}</p>
             <b>Open request <i aria-hidden="true">→</i></b>
           </div>

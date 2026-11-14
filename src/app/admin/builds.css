@@ -104,6 +104,11 @@
 .admin-build-timeline b { font-size: 12.5px; font-weight: 600; }
 .admin-build-timeline time { color: #8b837b; font: 9px "Consolas", monospace; white-space: nowrap; }
 .admin-build-pad { margin: 0; padding: 16px 20px 20px; font-size: 12px; }
+.admin-workspace-footer { flex-wrap: wrap; gap: 10px; }
+.admin-workspace-footer > button { min-width: 0; }
+.admin-build-registration { max-width: 660px; }
+.admin-build-registration-fields { display: grid; gap: 14px; border-top: 1px solid var(--admin-line); }
+.admin-build-registration-fields textarea { width: 100%; padding: 10px 13px; border: 1px solid var(--admin-line); border-radius: 8px; background: #fff; color: inherit; font: inherit; resize: vertical; }
 
 @media (max-width: 1100px) {
   .admin-build-layout { grid-template-columns: 1fr; }

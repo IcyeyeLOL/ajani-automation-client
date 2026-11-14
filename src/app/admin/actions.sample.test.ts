@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   rpc: vi.fn(),
   createClient: vi.fn(),
+  update: vi.fn(),
   authorizeAdminAction: vi.fn(),
   clearAdminSessionCookie: vi.fn(),
   setAdminSessionCookie: vi.fn(),
@@ -22,6 +23,12 @@ vi.mock("server-only", () => ({}));
 vi.mock("next/headers", () => ({ headers: mocks.headers, cookies: async () => ({ get: mocks.cookieGet, set: mocks.cookieSet }) }));
 vi.mock("next/navigation", () => ({ redirect: mocks.redirect }));
 vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
+vi.mock("@clerk/nextjs/server", () => ({
+  clerkClient: async () => ({
+    users: { getUser: async () => ({ emailAddresses: [{ emailAddress: "client@example.com", verification: { status: "verified" } }] }) },
+    organizations: { getOrganizationMembershipList: async () => ({ data: [{ organization: { id: "org_client" } }] }) },
+  }),
+}));
 vi.mock("@/lib/admin/session", () => ({
   clearAdminSessionCookie: mocks.clearAdminSessionCookie,
   fingerprintRequest: vi.fn(() => "fingerprint"),
@@ -85,10 +92,14 @@ const writes: Record<string, () => Promise<AdminActionState>> = {
   syncDripifyAction: () => actions.syncDripifyAction(initialAdminActionState, form({})),
   syncConnectorAction: () => actions.syncConnectorAction(initialAdminActionState, form({ connector: "youtube" })),
   postBuildUpdateAction: () => actions.postBuildUpdateAction(initialAdminActionState, form({ buildId: "5210b79a-90eb-4218-82c2-32d7eea6f429", kind: "update", body: "Calendar connected.", status: "in_progress" })),
+  saveBuildWorkspaceAction: () => actions.saveBuildWorkspaceAction(initialAdminActionState, form({ buildId: "5210b79a-90eb-4218-82c2-32d7eea6f429", workspaceUrl: "https://workspace.example.com" })),
+  registerLiveBuildAction: () => actions.registerLiveBuildAction(initialAdminActionState, form({
+    buildId: "5210b79a-90eb-4218-82c2-32d7eea6f429", clientId: "user_client", email: "client@example.com",
+    organizationId: "5210b79a-90eb-4218-82c2-32d7eea6f430", title: "Live workspace", scope: "", workspaceUrl: "https://workspace.example.com",
+  })),
 };
 
-/** Actions that never write business numbers: signing in and out, and the switch itself. */
-const notWrites = ["unlockAdminAction", "logoutAdminAction", "setSampleModeAction"];
+const notWrites = ["unlockAdminAction", "logoutAdminAction", "setSampleModeAction", "findBuildRegistrationWorkspaceAction"];
 
 function sampleCookie(on: boolean) {
   mocks.cookieGet.mockImplementation((name: string) => on && name === "ajani_admin_sample" ? { name, value: "1" } : undefined);
@@ -101,7 +112,12 @@ describe("admin actions while sample data is on", () => {
     mocks.authorizeAdminAction.mockResolvedValue({ status: "allowed", userId: "user_admin" });
     // Reads (a day's saved numbers before logging) find nothing saved yet.
     const emptyQuery = () => {
-      const builder = { select: () => builder, eq: () => builder, in: () => builder, then: (resolve: (result: unknown) => unknown) => Promise.resolve({ data: [], error: null }).then(resolve) };
+      const builder = {
+        select: () => builder, eq: () => builder, in: () => builder, is: () => builder,
+        update: (values: unknown) => { mocks.update(values); return builder; },
+        maybeSingle: async () => ({ data: { id: "5210b79a-90eb-4218-82c2-32d7eea6f429", clerk_organization_id: "org_client" }, error: null }),
+        then: (resolve: (result: unknown) => unknown) => Promise.resolve({ data: [], error: null }).then(resolve),
+      };
       return builder;
     };
     mocks.createClient.mockReturnValue({ rpc: mocks.rpc, from: emptyQuery });
@@ -137,7 +153,7 @@ describe("admin actions while sample data is on", () => {
     sampleCookie(false);
     const result = await writes[name]();
     expect(result).not.toEqual(REFUSAL);
-    expect(mocks.rpc.mock.calls.length + mocks.syncDripifyMetrics.mock.calls.length + mocks.syncConnector.mock.calls.length).toBeGreaterThan(0);
+    expect(mocks.rpc.mock.calls.length + mocks.update.mock.calls.length + mocks.syncDripifyMetrics.mock.calls.length + mocks.syncConnector.mock.calls.length).toBeGreaterThan(0);
   });
 
   // Sample data switched off in another tab: this tab still shows made-up rows.

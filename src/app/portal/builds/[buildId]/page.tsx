@@ -3,6 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ConversationThread } from "@/components/builds/conversation-thread";
 import { BuildMessageForm } from "@/components/portal/build-message-form";
+import { BuildWorkspaceLink } from "@/components/portal/build-workspaces";
 import { openQuestions } from "@/lib/builds/conversation";
 import { clipText } from "@/lib/text/clip";
 import { loadPortalBuildDetail } from "@/lib/portal/dashboard";
@@ -49,6 +50,32 @@ export default async function BuildDetailPage({ params }: PageProps<"/portal/bui
         <div><dt>Current scope</dt><dd>{build.price}</dd></div>
       </dl>
     </header>
+
+    <section aria-label="Delivery progress" className={styles.deliveryPanel}>
+      <div className={styles.nextStepCard}>
+        <p className={styles.cardLabel}>Delivery status</p>
+        <h2>{build.statusLabel}</h2>
+        <p>{build.nextStep}</p>
+        {build.status !== "cancelled" ? <>
+          <span>{build.progress}% stage estimate</span>
+          <div aria-label="Estimated delivery progress" aria-valuenow={build.progress} className={styles.detailProgress} role="progressbar">
+            <i style={{ width: build.progress + "%" }} />
+          </div>
+        </> : null}
+        <div className={styles.deliveryLinks}>
+          <a href="#delivery-activity">View delivery activity <span aria-hidden="true">↓</span></a>
+          {build.needsClient ? <a href={waitingCount ? "#open-question" : "#reply"}>
+            {waitingCount ? "Answer Ajani" : "Reply to Ajani"} <span aria-hidden="true">→</span>
+          </a> : null}
+        </div>
+      </div>
+      {build.workspaceUrl ? <div className={styles.workspaceCard}>
+        <p className={styles.cardLabel}>Build workspace</p>
+        <h2>Open your build</h2>
+        <p>The app opens in a new tab. You may be asked to sign in there.</p>
+        <BuildWorkspaceLink href={build.workspaceUrl} title={build.title} />
+      </div> : null}
+    </section>
 
     <section className={styles.detailLayout}>
       <div className={styles.detailContent}>
@@ -113,17 +140,8 @@ export default async function BuildDetailPage({ params }: PageProps<"/portal/bui
       </div>
 
       <aside className={styles.detailAside}>
-        <section className={styles.nextStepCard}>
-          <p className={styles.cardLabel}>What happens next</p>
-          <span>{build.progress}% through delivery</span>
-          <div className={styles.detailProgress}><i style={{ width: build.progress + "%" }} /></div>
-          <h2>{build.statusLabel}</h2>
-          <p>{build.nextStep}</p>
-          {build.needsClient ? <a href={waitingCount ? "#open-question" : "#reply"}>{waitingCount ? "Answer Ajani" : "Reply to Ajani"} <i>→</i></a> : null}
-        </section>
-
-        <section className={styles.timelineCard}>
-          <p className={styles.cardLabel}>Verified activity</p>
+        <section aria-labelledby="delivery-activity-heading" className={styles.timelineCard} id="delivery-activity">
+          <h2 className={styles.cardLabel} id="delivery-activity-heading">Delivery activity</h2>
           {events.length ? <ol>
             {events.map((event) => <li key={event.id}>
               <i data-tone={event.tone} />

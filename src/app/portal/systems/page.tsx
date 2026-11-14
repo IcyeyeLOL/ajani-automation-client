@@ -1,25 +1,28 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { BuildWorkspaces } from "@/components/portal/build-workspaces";
 import { hasClerkCredentials } from "@/lib/clerk/config";
-import { emptyPortal, loadPortalDashboard } from "@/lib/portal/dashboard";
+import { loadPortalDashboard, unconfiguredPortal } from "@/lib/portal/dashboard";
 import styles from "../portal.module.css";
 
 export const metadata: Metadata = { title: "Systems | Ajani Automation" };
 export const dynamic = "force-dynamic";
 
 export default async function SystemsPage() {
-  const data = hasClerkCredentials() ? await loadPortalDashboard() : emptyPortal();
+  const data = hasClerkCredentials() ? await loadPortalDashboard() : unconfiguredPortal();
   const healthy = data.systems.filter((system) => system.health === "healthy").length;
 
   return <div className={styles.page}>
     <header className={styles.pageHeader}>
       <div>
         <p className={styles.eyebrow}>Systems / Operations</p>
-        <h1>The work running without the chase.</h1>
-        <span>Every live automation stays connected to its original request, current health, and latest recorded run.</span>
+        <h1>Systems and workspaces</h1>
+        <span>Open your apps and check the health of provisioned automations.</span>
       </div>
       <Link className={styles.headerAction} href="/record">Request another system <i aria-hidden="true">→</i></Link>
     </header>
+
+    <BuildWorkspaces builds={data.builds} />
 
     <section aria-label="System summary" className={styles.systemSummary}>
       <div><span>Provisioned</span><b>{String(data.systems.length).padStart(2, "0")}</b></div>

@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { loadPortalBuildDetail, shapePortalBuildDetail, shapePortalDashboard } from "@/lib/portal/dashboard";
 
-const mocks = vi.hoisted(() => ({ auth: vi.fn(), admin: vi.fn() }));
+const mocks = vi.hoisted(() => ({ auth: vi.fn(), admin: vi.fn(), provision: vi.fn() }));
 vi.mock("server-only", () => ({}));
 vi.mock("@clerk/nextjs/server", () => ({ auth: mocks.auth, clerkClient: vi.fn() }));
 vi.mock("@/lib/supabase/admin", () => ({ createSupabaseAdminClient: mocks.admin }));
+vi.mock("@/lib/clerk/provisioning", () => ({ provisionClerkWorkspace: mocks.provision }));
 
 describe("portal build detail lookup", () => {
   it("treats an id that is not a UUID as not found, without asking the database", async () => {
@@ -21,9 +22,47 @@ describe("portal build detail lookup", () => {
     await expect(loadPortalBuildDetail("bfa16669-b62c-49e5-a356-9ac634a969bb")).resolves.toEqual({ available: false, detail: null });
     expect(mocks.auth).toHaveBeenCalledTimes(1);
   });
+
+  it("looks up workspace access only within the signed-in organization", async () => {
+    const buildId = "bfa16669-b62c-49e5-a356-9ac634a969bc";
+    mocks.auth.mockResolvedValueOnce({ userId: "user_other", orgId: "org_other" });
+    mocks.provision.mockResolvedValueOnce({ organizationId: "other-tenant" });
+    const query = {
+      select: vi.fn().mockReturnThis(),
+      eq: vi.fn().mockReturnThis(),
+      maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+    };
+    const from = vi.fn().mockReturnValue(query);
+    mocks.admin.mockReturnValueOnce({ from });
+
+    await expect(loadPortalBuildDetail(buildId)).resolves.toEqual({ available: true, detail: null });
+    expect(mocks.provision).toHaveBeenCalledWith("user_other", "org_other");
+    expect(from).toHaveBeenCalledExactlyOnceWith("build_requests");
+    expect(query.select).toHaveBeenCalledWith(expect.stringContaining("workspace_url"));
+    expect(query.eq).toHaveBeenCalledWith("organization_id", "other-tenant");
+    expect(query.eq).toHaveBeenCalledWith("id", buildId);
+  });
 });
 
 describe("portal dashboard shaping", () => {
+  it("publishes the workspace link only on an eligible build", () => {
+    const workspace = "https://workspace.example.com/";
+    const build = { id: "client-pilot", title: "Realtor Growth Workspace", workspace_url: workspace };
+    const data = shapePortalDashboard({
+      organization: { business_name: "Client pilot" },
+      builds: [
+        { ...build, status: "live" },
+        { ...build, id: "closed", status: "cancelled" },
+        { ...build, id: "invalid", workspace_url: "javascript:alert(1)" },
+        { id: "legacy", status: "in_progress" },
+      ],
+      quotes: [],
+      systems: [],
+      subscriptions: [],
+    });
+    expect(data.builds.map(({ workspaceUrl }) => workspaceUrl)).toEqual([workspace, null, null, null]);
+  });
+
   it("uses reviewed quote data and tenant rows for the portal", () => {
     const data = shapePortalDashboard({
       organization: { business_name: "Northline Studio" },

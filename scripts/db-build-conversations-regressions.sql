@@ -191,12 +191,49 @@ $$;
 grant select on public.build_messages, public.build_requests to authenticated;
 insert into public.build_messages(build_request_id,author_role,author_user_id,kind,body)
   values('21000000-0000-4000-8000-000000000002','client','talk-stranger','message','Synthetic other thread');
+update public.build_requests set workspace_url = 'https://workspace.example.com/'
+  where id in ('21000000-0000-4000-8000-000000000001','21000000-0000-4000-8000-000000000002');
 set local role authenticated;
 select set_config('request.jwt.claims', '{"sub":"talk-teammate","org_id":"org_talk"}', true);
 select pg_temp.assert_true((select count(*) from public.build_messages) > 0
   and (select count(*) from public.build_messages where build_request_id = '21000000-0000-4000-8000-000000000002') = 0, 'a member never reads another workspace''s thread');
+select pg_temp.assert_true((select count(*) from public.build_requests where workspace_url is not null) = 1
+  and (select workspace_url from public.build_requests where id = '21000000-0000-4000-8000-000000000001') = 'https://workspace.example.com/',
+  'a member reads only their own workspace links');
 select set_config('request.jwt.claims', '{"sub":"talk-teammate","org_id":"org_other"}', true);
 select pg_temp.assert_true((select count(*) from public.build_messages where build_request_id = '21000000-0000-4000-8000-000000000001') = 0, 'the wrong active workspace reads nothing');
+reset role;
+
+update public.profiles set email = 'client@example.com' where id = 'talk-client';
+set local role service_role;
+do $$
+declare
+  new_build uuid := '21000000-0000-4000-8000-000000000009';
+  workspace uuid := '20000000-0000-4000-8000-000000000001';
+  other_workspace uuid := '20000000-0000-4000-8000-000000000002';
+begin
+  perform public.register_live_build(new_build, 'talk-client', workspace, 'org_talk', 'CLIENT@example.com',
+    'Published workspace', 'Delivery scope', 'https://workspace.example.com/', 'user_admin');
+  perform public.register_live_build(new_build, 'talk-client', workspace, 'org_talk', 'client@example.com',
+    'Published workspace', 'Delivery scope', 'https://workspace.example.com/', 'user_admin');
+  perform pg_temp.assert_true(exists (
+    select 1 from public.build_requests
+    where id = new_build and organization_id = workspace and status = 'live' and workspace_url = 'https://workspace.example.com/'
+  ), 'registration saves the published workspace for the selected client');
+  perform pg_temp.assert_true((select count(*) from public.build_events where build_request_id = new_build and event_type = 'build_live') = 1,
+    'registering the same request twice creates one timeline entry');
+  begin
+    perform public.register_live_build(gen_random_uuid(), 'talk-client', other_workspace, 'org_other', 'client@example.com',
+      'Published workspace', '', 'https://workspace.example.com/', 'user_admin');
+    raise exception 'foreign workspace registration succeeded';
+  exception when raise_exception then
+    if sqlerrm <> 'client_workspace_not_found' then raise; end if;
+  end;
+  perform pg_temp.assert_true(not has_function_privilege(
+    'authenticated', 'public.register_live_build(uuid,text,uuid,text,text,text,text,text,text)', 'execute'
+  ), 'signed-in clients cannot invoke registration directly');
+end;
+$$;
 reset role;
 
 rollback;

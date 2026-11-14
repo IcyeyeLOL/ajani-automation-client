@@ -23,8 +23,14 @@ This creates a clean boundary between automated interpretation and human authori
 - **Marketing and education** — the home page, client proof library, interactive system preview, and automation demos explain the product without requiring an account.
 - **Guided request flow** — `/record` (the old `/request` redirects there) supports voice and written intake, transcription, clarification, workflow editing, review, and submission.
 - **Secure account handoff** — Clerk authentication connects an anonymous draft to the correct user and organization without discarding work completed before sign-in.
-- **Client portal** — authenticated organizations can inspect submitted builds, delivery status, system activity, and billing-oriented information.
+- **Client portal** — authenticated organizations can track build delivery and activity, reply to project updates, and launch their published workspaces.
 - **Internal operations** — the admin experience supports demand triage, request comparison, outreach tracking, experiment metrics, operational follow-up, and day-to-year Trends across the funnel, outreach, content platforms and revenue.
+
+### Publishing a client workspace
+
+1. Apply the new Supabase migrations before deploying the portal code.
+2. For an existing build, open it in `/admin/builds` and save the app's HTTPS URL under **Client workspace**. For an app delivered outside the intake flow, use **Register workspace** after the client has signed in and opened `/portal` to initialize their account. Look up the client by their sign-in email and confirm their organization before registering the build.
+3. Check the build from the client's organization in `/portal`. Its status, delivery activity, and workspace launch should appear together. Use the app's normal sign-in URL or home page. The app opens in a new tab and manages its own session.
 
 ## System architecture
 

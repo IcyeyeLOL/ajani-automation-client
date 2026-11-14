@@ -39,6 +39,7 @@ export default async function AdminBuildsPage({ searchParams }: { searchParams: 
     {list.status === "unavailable" ? <p className="admin-data-notice" role="status">Client builds could not be loaded. Check the database connection, and that the build conversation migration is applied, then refresh.</p> : null}
 
     <div className="admin-section-stack">
+      {!sampleMode ? <Link className="admin-builds-back" href="/admin/builds/register">Register a live workspace →</Link> : null}
       <nav aria-label="Filter client builds" className="admin-builds-views">
         {ADMIN_BUILD_VIEWS.map((item) => {
           const count = list.counts[item.id];

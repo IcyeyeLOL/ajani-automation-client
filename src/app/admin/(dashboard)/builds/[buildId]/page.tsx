@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { BuildPostForm } from "@/components/admin/build-post-form";
+import { BuildWorkspaceForm } from "@/components/admin/build-workspace-form";
 import { AdminBuildsShell } from "@/components/admin/builds-shell";
 import { ConversationThread } from "@/components/builds/conversation-thread";
 import { openQuestions } from "@/lib/builds/conversation";
@@ -67,6 +68,11 @@ export default async function AdminBuildPage({ params }: { params: Promise<{ bui
       </article>
 
       <aside className="admin-build-aside">
+        <article className="admin-panel">
+          <header className="admin-panel-head"><div><h2>Client workspace</h2></div></header>
+          <BuildWorkspaceForm buildId={build.id} sampleMode={sampleMode} workspaceUrl={build.workspaceUrl} />
+        </article>
+
         <article className="admin-panel">
           <header className="admin-panel-head"><div><p>CLIENT</p><h2>{build.client.name || build.client.business}</h2></div></header>
           <dl className="admin-build-contact">

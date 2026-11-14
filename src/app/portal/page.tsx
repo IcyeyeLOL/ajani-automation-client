@@ -2,6 +2,7 @@ import { currentUser } from "@clerk/nextjs/server";
 import type { Metadata } from "next";
 import Link from "next/link";
 import type { CSSProperties } from "react";
+import { BuildWorkspaces } from "@/components/portal/build-workspaces";
 import { PendingRequestResumer } from "@/components/portal/pending-request-resumer";
 import { hasClerkCredentials } from "@/lib/clerk/config";
 import { loadPortalDashboard, unconfiguredPortal, type PortalBuild } from "@/lib/portal/dashboard";
@@ -29,17 +30,19 @@ export default async function PortalPage() {
     {configured ? <PendingRequestResumer /> : null}
     {!data.available ? <div className={styles.dataNotice} role="status">
       <i aria-hidden="true" />
-      <span><b>Your workspace is connected.</b> Live project data is taking longer than expected; refresh in a moment.</span>
+      <span>Project data is temporarily unavailable. Try refreshing in a moment.</span>
     </div> : null}
 
     <header className={styles.pageHeader}>
       <div>
         <p className={styles.eyebrow}>Overview / {data.businessName}</p>
         <h1>Good to see you, {firstName}.</h1>
-        <span>Everything Ajani is reviewing, building, and running for you—in one clear place.</span>
+        <span>Track your builds, reply to Ajani, and open the apps delivered to you.</span>
       </div>
       <Link className={styles.headerAction} href="/record">Start a new request <i aria-hidden="true">→</i></Link>
     </header>
+
+    <BuildWorkspaces builds={data.builds} />
 
     <section aria-label="Workspace summary" className={styles.metricGrid}>
       <Metric copy={openBuilds.length === 1 ? "request moving" : "requests moving"} label="Open requests" value={String(openBuilds.length).padStart(2, "0")} />
@@ -67,7 +70,7 @@ export default async function PortalPage() {
           <h2>{decisionBuild.title}</h2>
           <p>{questionBuild ? "Ajani asked you a question about this build. Your answer keeps the work moving." : decisionBuild.nextStep}</p>
           <div className={styles.nextMoveMeta}>
-            <span><b>{decisionBuild.progress}%</b> through delivery</span>
+            {decisionBuild.status !== "cancelled" ? <span><b>{decisionBuild.progress}%</b> stage estimate</span> : null}
             <span><b>{decisionBuild.price}</b> current scope</span>
           </div>
           {questionBuild
@@ -142,7 +145,7 @@ function BuildRow({ build }: { build: PortalBuild }) {
     <div className={styles.buildRowAside}>
       <span>{build.updated}</span>
       <b>{build.price}</b>
-      <div aria-label={build.progress + "% through delivery"} className={styles.progress} style={progressStyle}><i /></div>
+      {build.status !== "cancelled" ? <div aria-label="Estimated delivery progress" aria-valuenow={build.progress} className={styles.progress} role="progressbar" style={progressStyle}><i /></div> : null}
     </div>
     <i aria-hidden="true" className={styles.rowArrow}>→</i>
   </Link>;

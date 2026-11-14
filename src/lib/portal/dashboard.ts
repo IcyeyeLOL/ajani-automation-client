@@ -15,6 +15,7 @@ import {
   type ConversationState,
 } from "@/lib/builds/conversation";
 import { SAMPLE_CLIENT_ORGANIZATION_ID, sampleBuildWorkspace } from "@/lib/builds/sample";
+import { parseBuildWorkspaceUrl } from "@/lib/builds/workspace-url";
 import { hasClerkCredentials } from "@/lib/clerk/config";
 import { provisionClerkWorkspace } from "@/lib/clerk/provisioning";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
@@ -43,6 +44,7 @@ export type PortalBuild = {
   updated: string;
   updatedIso: string;
   waitingOn: BuildMessageAuthor | null;
+  workspaceUrl: string | null;
 };
 
 export type PortalSystem = {
@@ -163,7 +165,7 @@ export const loadPortalDashboard = cache(async (): Promise<PortalDashboardData> 
     const [organizationResult, buildsResult, systemsResult, subscriptionsResult] = await Promise.all([
       admin.from("organizations").select("id,business_name").eq("id", organizationId).maybeSingle(),
       admin.from("build_requests")
-        .select("id,title,status,quoted_amount_cents,created_at,updated_at,extracted_context,system_definition,plain_language_scope")
+        .select("id,title,status,quoted_amount_cents,created_at,updated_at,extracted_context,system_definition,plain_language_scope,workspace_url")
         .eq("organization_id", organizationId)
         .order("updated_at", { ascending: false })
         .limit(100),
@@ -236,7 +238,7 @@ export const loadPortalBuildDetail = cache(async (buildId: string): Promise<Port
     const organizationId = await portalOrganizationId();
     const admin = createSupabaseAdminClient();
     const buildResult = await admin.from("build_requests")
-      .select("id,title,status,quoted_amount_cents,created_at,updated_at,transcript,extracted_context,system_definition,plain_language_scope")
+      .select("id,title,status,quoted_amount_cents,created_at,updated_at,transcript,extracted_context,system_definition,plain_language_scope,workspace_url")
       .eq("organization_id", organizationId)
       .eq("id", buildId)
       .maybeSingle();
@@ -496,6 +498,7 @@ function shapeBuild(build: Row, quoteAmounts: Map<string, number>, state?: Conve
     openQuestion: state?.openQuestion ?? null,
     openQuestions: state?.openQuestions ?? 0,
     waitingOn,
+    workspaceUrl: status === "cancelled" ? null : parseBuildWorkspaceUrl(build.workspace_url),
     price: formatPrice(quoteAmounts.get(id) ?? numberValue(build.quoted_amount_cents)),
     created: formatDate(createdIso),
     createdIso,

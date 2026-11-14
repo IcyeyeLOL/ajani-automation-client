@@ -10,3 +10,9 @@ export const initialAdminActionState: AdminActionState = {
   status: "idle",
   message: "",
 };
+
+export type BuildRegistrationLookupState = AdminActionState & {
+  email?: string;
+  clientId?: string;
+  workspaces?: { id: string; label: string; clerkId: string }[];
+};
