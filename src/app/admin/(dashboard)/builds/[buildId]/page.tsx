@@ -3,6 +3,8 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { BuildPostForm } from "@/components/admin/build-post-form";
 import { BuildWorkspaceForm } from "@/components/admin/build-workspace-form";
+import { BuildQuoteForm } from "@/components/admin/build-quote-form";
+import { whopConfig } from "@/lib/billing/whop";
 import { AdminBuildsShell } from "@/components/admin/builds-shell";
 import { ConversationThread } from "@/components/builds/conversation-thread";
 import { openQuestions } from "@/lib/builds/conversation";
@@ -68,6 +70,10 @@ export default async function AdminBuildPage({ params }: { params: Promise<{ bui
       </article>
 
       <aside className="admin-build-aside">
+        {!sampleMode && whopConfig() && (build.status === "in_review" || build.status === "quoted") ? <article className="admin-panel">
+          <header className="admin-panel-head"><div><h2>Whop billing</h2></div></header>
+          <BuildQuoteForm buildId={build.id} />
+        </article> : null}
         <article className="admin-panel">
           <header className="admin-panel-head"><div><h2>Client workspace</h2></div></header>
           <BuildWorkspaceForm buildId={build.id} sampleMode={sampleMode} workspaceUrl={build.workspaceUrl} />

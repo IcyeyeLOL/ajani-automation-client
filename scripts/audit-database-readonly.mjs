@@ -33,7 +33,8 @@ try {
       'reserve_request_draft_deletion', 'finish_request_draft_deletion', 'complete_request_draft_voice_memo',
       'claim_request_draft_upload_purges', 'finish_request_draft_upload_purge', 'persist_request_demand_analysis',
       'finish_voice_memo_transcription', 'queue_recovery_health', 'load_admin_analytics', 'consume_public_request_allowance',
-      'register_live_build'];
+      'register_live_build', 'publish_whop_build_quote', 'attach_whop_checkout', 'record_whop_build_payment',
+      'publish_build_progress'];
     console.log(JSON.stringify({ databaseOpenApiStatus: response.status,
       rpcSchemaPresence: Object.fromEntries(functions.map(name => [name, Boolean(paths[`/rpc/${name}`])])) }));
     if (strict && functions.some(name => !paths[`/rpc/${name}`])) process.exitCode = 1;

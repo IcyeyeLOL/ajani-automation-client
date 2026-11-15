@@ -17,7 +17,7 @@ const providers = [
   { name: "Deepgram", purpose: "Voice-note transcription", data: "Audio, transcript, language, confidence, duration, and request metadata", use: "When voice is used" },
   { name: "Anthropic", purpose: "AI-assisted questions, workflow drafting, and classification", data: "Written request, confirmed answers, proposed workflow, and related context", use: "When AI processing is used" },
   { name: "Resend", purpose: "Internal request-routing email", data: "Contact details and the implementation brief needed to route a request", use: "When an internal request notification is sent" },
-  { name: "Stripe", purpose: "Payment, subscription, and invoice processing", data: "Billing identifiers, amount, currency, status, and payment metadata", use: "Inactive unless billing is activated" },
+  { name: "Whop", purpose: "Hosted checkout and payment processing", data: "Billing identifiers, amount, currency, status, and payment metadata", use: "When a client pays through Whop Checkout" },
 ] as const;
 
 const independentServices = [

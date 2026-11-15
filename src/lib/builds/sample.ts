@@ -65,6 +65,8 @@ export function sampleBuildWorkspace(now = new Date()): SampleBuildWorkspace {
         created_by: "sample-dana",
         title: "Text back every missed call",
         status: "in_progress",
+        delivery_percent: 65,
+        delivery_summary: "The missed-call trigger and text replies are connected. Next we’re testing booking links and the front desk handoff.",
         quoted_amount_cents: 120_000,
         created_at: at(9),
         updated_at: at(1, 2),

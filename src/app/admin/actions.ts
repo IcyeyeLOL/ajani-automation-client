@@ -4,6 +4,7 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { clerkClient, type User } from "@clerk/nextjs/server";
+import { usdCents, whopConfig } from "@/lib/billing/whop";
 import type { AdminActionState, BuildRegistrationLookupState } from "@/app/admin/action-state";
 import { requireAdminClerkUser } from "@/lib/admin/clerk";
 import { consumeAdminLoginAllowance } from "@/lib/admin/login-throttle";
@@ -564,6 +565,31 @@ function amount(value: number, metric: LoggedMetric) {
   return `${formatMetricValue(value, metric.unit).replace(/ h$/, "")} ${words}`;
 }
 
+export async function publishWhopBuildQuoteAction(_state: AdminActionState, formData: FormData): Promise<AdminActionState> {
+  const access = await authorizeAdminAction();
+  if (access.status === "refused") return access.state;
+  const refused = await refusedInSampleMode(formData);
+  if (refused) return refused;
+  if (!whopConfig()) return { status: "error", message: "Whop billing is unavailable." };
+
+  const build = z.guid().safeParse(formData.get("buildId"));
+  const input = formData.get("amount");
+  const amount = typeof input === "string" ? usdCents({ amount: input.trim(), currency: "usd" }) : null;
+  if (!build.success || !amount) return { status: "error", message: "Enter a positive USD amount with up to two decimal places." };
+  try {
+    const { data, error } = await createSupabaseAdminClient().rpc("publish_whop_build_quote", {
+      p_build: build.data, p_actor: access.userId, p_amount: amount,
+    });
+    if (error) throw error;
+    if (data !== true) return { status: "error", message: "This build cannot be quoted or already has a checkout." };
+  } catch {
+    return { status: "error", message: "The quote could not be published. Try again." };
+  }
+  revalidatePath(`/admin/builds/${build.data}`);
+  revalidatePath("/portal", "layout");
+  return { status: "success", message: "Quote published to the client portal." };
+}
+
 export async function saveBuildWorkspaceAction(_state: AdminActionState, formData: FormData): Promise<AdminActionState> {
   const access = await authorizeAdminAction();
   if (access.status === "refused") return access.state;
@@ -741,6 +767,7 @@ export async function postBuildUpdateAction(_state: AdminActionState, formData: 
     if (error) {
       if (error.message.includes("nothing_to_post")) return { status: "error", message: "The build is already at that stage. Write an update, or pick a different stage." };
       if (error.message.includes("build_request_not_found")) return { status: "error", message: "This build could not be found. Go back to the list and open it again." };
+      if (error.message.includes("whop_checkout_awaiting_payment")) return { status: "error", message: "Whop checkout is awaiting payment. You can post an update without changing the stage." };
       throw error;
     }
     const row = (Array.isArray(data) ? data[0] : data) as { message_id: string | null; current_status: string } | null;

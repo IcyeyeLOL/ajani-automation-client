@@ -4,6 +4,8 @@ import { notFound } from "next/navigation";
 import { ConversationThread } from "@/components/builds/conversation-thread";
 import { BuildMessageForm } from "@/components/portal/build-message-form";
 import { BuildWorkspaceLink } from "@/components/portal/build-workspaces";
+import { whopConfig } from "@/lib/billing/whop";
+import { hasClerkCredentials } from "@/lib/clerk/config";
 import { openQuestions } from "@/lib/builds/conversation";
 import { clipText } from "@/lib/text/clip";
 import { loadPortalBuildDetail } from "@/lib/portal/dashboard";
@@ -12,7 +14,7 @@ import styles from "../../portal.module.css";
 export const metadata: Metadata = { title: "Request detail | Ajani Automation" };
 export const dynamic = "force-dynamic";
 
-export default async function BuildDetailPage({ params }: PageProps<"/portal/builds/[buildId]">) {
+export default async function BuildDetailPage({ params, searchParams }: PageProps<"/portal/builds/[buildId]">) {
   const { buildId } = await params;
   const result = await loadPortalBuildDetail(buildId);
   if (result.available && !result.detail) notFound();
@@ -21,7 +23,8 @@ export default async function BuildDetailPage({ params }: PageProps<"/portal/bui
     <div className={styles.dataNotice} role="status"><i /><span>This request is temporarily unavailable. Your saved work has not been lost.</span></div>
   </div>;
 
-  const { build, events, linkedSystem, plainLanguageScope, questions, steps, thread, threadTotal, transcript, voiceMemo } = result.detail;
+  const { build, events, linkedSystem, payableUsdCents, plainLanguageScope, questions, steps, thread, threadTotal, transcript, voiceMemo } = result.detail;
+  const checkoutUnavailable = (await searchParams).checkout === "unavailable";
   const reference = build.id.slice(0, 8).toUpperCase();
   // Both cover the whole thread, so an open question older than the posts shown still reads here.
   const waitingCount = build.openQuestions;
@@ -51,14 +54,27 @@ export default async function BuildDetailPage({ params }: PageProps<"/portal/bui
       </dl>
     </header>
 
+    {checkoutUnavailable ? <div className={styles.dataNotice} role="status">
+      Checkout could not be opened. Refresh or contact Ajani if the problem persists.
+    </div> : null}
+    {payableUsdCents && hasClerkCredentials() && whopConfig() ? <section className={styles.workspaceSection} aria-label="Approved payment">
+      <form action={`/portal/builds/${build.id}/checkout`} method="post">
+        <input name="amountCents" type="hidden" value={payableUsdCents} />
+        <button className={styles.workspaceLink} type="submit">
+          Pay {new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(payableUsdCents / 100)} with Whop
+        </button>
+      </form>
+    </section> : null}
+
     <section aria-label="Delivery progress" className={styles.deliveryPanel}>
       <div className={styles.nextStepCard}>
         <p className={styles.cardLabel}>Delivery status</p>
         <h2>{build.statusLabel}</h2>
         <p>{build.nextStep}</p>
+        {build.progressSummary ? <p><strong>Latest update</strong> {build.progressSummary}</p> : null}
         {build.status !== "cancelled" ? <>
-          <span>{build.progress}% stage estimate</span>
-          <div aria-label="Estimated delivery progress" aria-valuenow={build.progress} className={styles.detailProgress} role="progressbar">
+          <span>{build.progress}% {build.progressReported ? "complete" : "stage estimate"}</span>
+          <div aria-label={build.progressReported ? "Reported build progress" : "Estimated delivery progress"} aria-valuenow={build.progress} className={styles.detailProgress} role="progressbar">
             <i style={{ width: build.progress + "%" }} />
           </div>
         </> : null}

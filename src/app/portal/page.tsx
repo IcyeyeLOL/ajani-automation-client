@@ -5,7 +5,7 @@ import type { CSSProperties } from "react";
 import { BuildWorkspaces } from "@/components/portal/build-workspaces";
 import { PendingRequestResumer } from "@/components/portal/pending-request-resumer";
 import { hasClerkCredentials } from "@/lib/clerk/config";
-import { loadPortalDashboard, unconfiguredPortal, type PortalBuild } from "@/lib/portal/dashboard";
+import { loadPortalDashboard, portalSampleMode, unconfiguredPortal, type PortalBuild } from "@/lib/portal/dashboard";
 import styles from "./portal.module.css";
 
 export const metadata: Metadata = { title: "My portal | Ajani Automation" };
@@ -16,7 +16,7 @@ export default async function PortalPage() {
   const [user, data] = configured
     ? await Promise.all([currentUser(), loadPortalDashboard()])
     : [null, unconfiguredPortal()];
-  const firstName = user?.firstName || user?.fullName?.split(" ")[0] || "there";
+  const firstName = user?.firstName?.trim() || user?.fullName?.trim().split(/\s+/)[0] || (portalSampleMode() ? "Dana" : null);
   const openBuilds = data.builds.filter((build) => !["live", "cancelled"].includes(build.status));
   const healthySystems = data.systems.filter((system) => system.health === "healthy");
   // An unanswered question from Ajani is the client's next move, wherever the build is.
@@ -36,7 +36,7 @@ export default async function PortalPage() {
     <header className={styles.pageHeader}>
       <div>
         <p className={styles.eyebrow}>Overview / {data.businessName}</p>
-        <h1>Good to see you, {firstName}.</h1>
+        <h1>{firstName ? `Good to see you, ${firstName}.` : "Welcome to your workspace."}</h1>
         <span>Track your builds, reply to Ajani, and open the apps delivered to you.</span>
       </div>
       <Link className={styles.headerAction} href="/record">Start a new request <i aria-hidden="true">→</i></Link>
@@ -70,7 +70,7 @@ export default async function PortalPage() {
           <h2>{decisionBuild.title}</h2>
           <p>{questionBuild ? "Ajani asked you a question about this build. Your answer keeps the work moving." : decisionBuild.nextStep}</p>
           <div className={styles.nextMoveMeta}>
-            {decisionBuild.status !== "cancelled" ? <span><b>{decisionBuild.progress}%</b> stage estimate</span> : null}
+            {decisionBuild.status !== "cancelled" ? <span><b>{decisionBuild.progress}%</b> {decisionBuild.progressReported ? "complete" : "stage estimate"}</span> : null}
             <span><b>{decisionBuild.price}</b> current scope</span>
           </div>
           {questionBuild

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   rpc: vi.fn(),
@@ -93,6 +93,7 @@ const writes: Record<string, () => Promise<AdminActionState>> = {
   syncConnectorAction: () => actions.syncConnectorAction(initialAdminActionState, form({ connector: "youtube" })),
   postBuildUpdateAction: () => actions.postBuildUpdateAction(initialAdminActionState, form({ buildId: "5210b79a-90eb-4218-82c2-32d7eea6f429", kind: "update", body: "Calendar connected.", status: "in_progress" })),
   saveBuildWorkspaceAction: () => actions.saveBuildWorkspaceAction(initialAdminActionState, form({ buildId: "5210b79a-90eb-4218-82c2-32d7eea6f429", workspaceUrl: "https://workspace.example.com" })),
+  publishWhopBuildQuoteAction: () => actions.publishWhopBuildQuoteAction(initialAdminActionState, form({ buildId: "5210b79a-90eb-4218-82c2-32d7eea6f429", amount: "125.00" })),
   registerLiveBuildAction: () => actions.registerLiveBuildAction(initialAdminActionState, form({
     buildId: "5210b79a-90eb-4218-82c2-32d7eea6f429", clientId: "user_client", email: "client@example.com",
     organizationId: "5210b79a-90eb-4218-82c2-32d7eea6f430", title: "Live workspace", scope: "", workspaceUrl: "https://workspace.example.com",
@@ -106,7 +107,13 @@ function sampleCookie(on: boolean) {
 }
 
 describe("admin actions while sample data is on", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
   beforeEach(() => {
+    vi.stubEnv("WHOP_API_KEY", "synthetic");
+    vi.stubEnv("WHOP_ACCOUNT_ID", "biz_test");
+    vi.stubEnv("WHOP_BUILD_PRODUCT_ID", "prod_test");
+    vi.stubEnv("WHOP_WEBHOOK_SECRET", "ws_test");
     vi.clearAllMocks();
     extraFields = {};
     mocks.authorizeAdminAction.mockResolvedValue({ status: "allowed", userId: "user_admin" });

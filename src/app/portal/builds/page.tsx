@@ -74,10 +74,11 @@ export default async function BuildsPage({ searchParams }: PageProps<"/portal/bu
           </div>
           <div className={styles.requestCardSide}>
             {build.status !== "cancelled" ? <>
-              <span>{build.progress}%</span><small> stage estimate</small>
-              <div aria-label="Estimated delivery progress" aria-valuenow={build.progress} className={styles.progress} role="progressbar" style={progressStyle}><i /></div>
+              <small>Build progress</small><span>{build.progress}%</span>
+              <small>{build.progressReported ? "Reported progress" : "Stage estimate"}</small>
+              <div aria-label={build.progressReported ? "Reported build progress" : "Estimated delivery progress"} aria-valuenow={build.progress} className={styles.progress} role="progressbar" style={progressStyle}><i /></div>
             </> : null}
-            <p>{build.nextStep}</p>
+            <p>{build.progressSummary ?? build.nextStep}</p>
             <b>Open request <i aria-hidden="true">→</i></b>
           </div>
         </Link>;

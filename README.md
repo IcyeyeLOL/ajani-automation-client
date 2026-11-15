@@ -32,6 +32,26 @@ This creates a clean boundary between automated interpretation and human authori
 2. For an existing build, open it in `/admin/builds` and save the app's HTTPS URL under **Client workspace**. For an app delivered outside the intake flow, use **Register workspace** after the client has signed in and opened `/portal` to initialize their account. Look up the client by their sign-in email and confirm their organization before registering the build.
 3. Check the build from the client's organization in `/portal`. Its status, delivery activity, and workspace launch should appear together. Use the app's normal sign-in URL or home page. The app opens in a new tab and manages its own session.
 
+### Publishing progress from a coding agent
+
+Set `AJANI_BUILD_PROGRESS_SECRET` to a randomly generated server secret of at least 32 characters. On a trusted machine with that same environment variable set, derive a token for the build UUID from its admin page URL:
+
+```sh
+node -e "const {createHmac}=require('node:crypto'); const secret=process.env.AJANI_BUILD_PROGRESS_SECRET?.trim(); if (!secret || secret.length < 32) process.exit(1); console.log(createHmac('sha256',secret).update('build-progress:'+process.argv[1].toLowerCase()).digest('hex'))" BUILD_UUID
+```
+
+Give the coding agent only the build UUID and its token, using a session environment variable or secret store. Ask it to estimate progress from completed and verified work, then publish a client-facing summary of what is done and what is next. The token grants write access to progress for that build only. Keep tokens and the master secret out of committed files.
+
+```http
+POST /api/builds/BUILD_UUID/progress
+Authorization: Bearer BUILD_PROGRESS_TOKEN
+Content-Type: application/json
+
+{"percent":65,"summary":"Connected the booking workflow. Next we are testing reminders and the handoff."}
+```
+
+The update appears on Requests, on the build page, and in delivery activity after refresh. Delivery stage and workspace access are managed separately. A progress report does not move a build to Live.
+
 ## System architecture
 
 ```mermaid
@@ -149,7 +169,15 @@ Copy `.env.example` to `.env.local` and add only the integrations needed for the
 - **Operations** — Resend delivery, internal recipients, admin authorization, and cron protection
 - **Analytics connectors** — the Dripify API key for nightly campaign snapshots in the control desk's Trends ([details](./docs/analytics-metric-store.md#dripify-connector))
 - **Abuse prevention** — dedicated secrets for request fingerprints and signed sessions
-- **Future billing** — Stripe values reserved for the billing phase
+- **Whop billing** — configure the company API key, Whop account ID, dedicated build product ID, and webhook signing secret.
+
+### Whop billing setup
+
+1. Create a dedicated build product in Whop and set `WHOP_ACCOUNT_ID` and `WHOP_BUILD_PRODUCT_ID` in the deployment environment. Use a company API key with permission to create checkout configurations and inline variants and to retrieve payments. Set the secret as `WHOP_API_KEY`.
+2. Subscribe a Whop webhook to `payment.succeeded` at `/api/webhooks/whop` on the same deployment. Set its signing secret as `WHOP_WEBHOOK_SECRET`. Set `NEXT_PUBLIC_APP_URL` to the deployed origin. Use `WHOP_SANDBOX=true` with sandbox credentials and a separate preview database when testing.
+3. Apply the Whop billing migration before deploying. In the admin build view, publish the approved USD quote. The client can open the quote in their build and pay through Whop. A confirmed payment moves the build to Paid and creates a Billing entry.
+
+This flow handles one-time build quotes. Historical invoices and subscriptions stay readable. Existing Stripe checkout references block new checkout on the same build until the old payment is reconciled. Review refunds, recurring subscriptions, and any legacy balances in the respective provider dashboards.
 
 Do not commit `.env.local`, production credentials, service-role keys, or webhook secrets. The complete variable inventory and safe placeholders live in [`.env.example`](./.env.example).
 

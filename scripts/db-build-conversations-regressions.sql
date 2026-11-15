@@ -236,4 +236,43 @@ end;
 $$;
 reset role;
 
+-- An approved build checkout is tenant-bound, and recording a payment is atomic and idempotent.
+insert into public.build_requests(id,organization_id,created_by,title,status)
+values ('21000000-0000-4000-8000-000000000098','20000000-0000-4000-8000-000000000001','talk-client','Whop quote test','in_review');
+
+do $$
+declare
+  build uuid := '21000000-0000-4000-8000-000000000098';
+  workspace uuid := '20000000-0000-4000-8000-000000000001';
+  other_workspace uuid := '20000000-0000-4000-8000-000000000002';
+  checkout text := 'https://whop.com/checkout/ch_test/';
+begin
+  perform pg_temp.assert_true(public.publish_whop_build_quote(build, 'talk-admin', 12025), 'publish quote');
+  perform pg_temp.assert_true(not public.attach_whop_checkout(build, other_workspace, 'ch_test', checkout, 12025), 'checkout cannot be attached by another workspace');
+  perform pg_temp.assert_true(not public.attach_whop_checkout(build, workspace, 'ch_test', checkout, 200), 'checkout must match the approved quote');
+  perform pg_temp.assert_true(public.attach_whop_checkout(build, workspace, 'ch_test', checkout, 12025), 'attach approved checkout');
+  begin
+    update public.build_requests set status = 'cancelled' where id = build;
+    raise exception 'expected open checkout guard';
+  exception when raise_exception then
+    if sqlerrm <> 'whop_checkout_awaiting_payment' then raise; end if;
+  end;
+  perform pg_temp.assert_true(not public.publish_whop_build_quote(build, 'talk-admin', 10000), 'published checkout seals price');
+  perform pg_temp.assert_true(not public.record_whop_build_payment(build, 'pay_test', 'ch_wrong', 12025, 12599, now()), 'wrong checkout cannot mark build paid');
+  perform pg_temp.assert_true(not public.record_whop_build_payment(build, 'pay_test', 'ch_test', 12025, 10000, now()), 'underpayment cannot mark build paid');
+  perform pg_temp.assert_true(public.record_whop_build_payment(build, 'pay_test', 'ch_test', 12025, 12599, now()), 'record confirmed payment');
+  perform pg_temp.assert_true(public.record_whop_build_payment(build, 'pay_test', 'ch_test', 12025, 12599, now()), 'accept duplicate delivery');
+  perform pg_temp.assert_true((select status from public.build_requests where id = build) = 'paid', 'update build stage');
+  perform pg_temp.assert_true((select amount_cents from public.invoices where whop_payment_id = 'pay_test' and organization_id = workspace) = 12599, 'payment appears in the correct client billing records');
+  perform pg_temp.assert_true((select count(*) from public.build_events where build_request_id = build and event_type = 'payment_received') = 1, 'duplicate delivery has no duplicate timeline entry');
+end;
+$$;
+
+select pg_temp.assert_true(public.publish_build_progress('21000000-0000-4000-8000-000000000003', 65, 'Booking flow verified.'), 'publish progress on work in progress');
+select pg_temp.assert_true(public.publish_build_progress('21000000-0000-4000-8000-000000000003', 65, 'Booking flow verified.'), 'progress can be retried');
+select pg_temp.assert_true((select delivery_percent from public.build_requests where id = '21000000-0000-4000-8000-000000000003') = 65, 'latest progress stored on build');
+select pg_temp.assert_true((select count(*) from public.build_events where build_request_id = '21000000-0000-4000-8000-000000000003' and event_type = 'delivery_progress') = 1, 'progress retry leaves one event');
+select pg_temp.assert_true(not public.publish_build_progress('21000000-0000-4000-8000-000000000003', 101, 'Too high'), 'reject invalid percentage');
+select pg_temp.assert_true(not public.publish_build_progress('21000000-0000-4000-8000-000000000008', 65, 'Closed'), 'closed builds do not accept progress updates');
+
 rollback;

@@ -36,6 +36,8 @@ export type PortalBuild = {
   openQuestions: number;
   price: string;
   progress: number;
+  progressReported: boolean;
+  progressSummary: string | null;
   status: string;
   statusLabel: string;
   stepCount: number;
@@ -102,6 +104,7 @@ export type PortalVoiceMemo = {
 
 export type PortalBuildDetail = {
   build: PortalBuild;
+  payableUsdCents: number | null;
   events: PortalActivity[];
   linkedSystem: PortalSystem | null;
   plainLanguageScope: string;
@@ -165,7 +168,7 @@ export const loadPortalDashboard = cache(async (): Promise<PortalDashboardData> 
     const [organizationResult, buildsResult, systemsResult, subscriptionsResult] = await Promise.all([
       admin.from("organizations").select("id,business_name").eq("id", organizationId).maybeSingle(),
       admin.from("build_requests")
-        .select("id,title,status,quoted_amount_cents,created_at,updated_at,extracted_context,system_definition,plain_language_scope,workspace_url")
+        .select("id,title,status,quoted_amount_cents,created_at,updated_at,extracted_context,system_definition,plain_language_scope,workspace_url,delivery_percent,delivery_summary")
         .eq("organization_id", organizationId)
         .order("updated_at", { ascending: false })
         .limit(100),
@@ -238,7 +241,7 @@ export const loadPortalBuildDetail = cache(async (buildId: string): Promise<Port
     const organizationId = await portalOrganizationId();
     const admin = createSupabaseAdminClient();
     const buildResult = await admin.from("build_requests")
-      .select("id,title,status,quoted_amount_cents,created_at,updated_at,transcript,extracted_context,system_definition,plain_language_scope,workspace_url")
+      .select("id,title,status,quoted_amount_cents,created_at,updated_at,transcript,extracted_context,system_definition,plain_language_scope,workspace_url,paid_at,stripe_checkout_session_id,whop_checkout_amount_cents,delivery_percent,delivery_summary")
       .eq("organization_id", organizationId)
       .eq("id", buildId)
       .maybeSingle();
@@ -247,7 +250,7 @@ export const loadPortalBuildDetail = cache(async (buildId: string): Promise<Port
 
     const [quoteResult, eventsResult, questionsResult, voiceResult, systemResult, messagesResult, stateResult] = await Promise.all([
       admin.from("build_request_quotes")
-        .select("build_request_id,amount_cents,review_status")
+        .select("build_request_id,amount_cents,review_status,currency")
         .eq("build_request_id", buildId)
         .eq("review_status", "approved")
         .order("created_at", { ascending: false })
@@ -321,7 +324,7 @@ export const loadPortalBilling = cache(async (): Promise<PortalBillingData> => {
         .order("updated_at", { ascending: false })
         .limit(20),
       admin.from("invoices")
-        .select("id,amount_cents,status,hosted_invoice_url,issued_at")
+        .select("id,amount_cents,currency,status,hosted_invoice_url,issued_at")
         .eq("organization_id", organizationId)
         .order("issued_at", { ascending: false })
         .limit(100),
@@ -338,7 +341,7 @@ export const loadPortalBilling = cache(async (): Promise<PortalBillingData> => {
         statusLabel: titleCase(stringValue(subscription.status)),
       })),
       invoices: (invoicesResult.data ?? []).map((invoice) => ({
-        amount: formatMoney(numberValue(invoice.amount_cents)),
+        amount: formatInvoiceAmount(numberValue(invoice.amount_cents), stringValue(invoice.currency)),
         href: stringValue(invoice.hosted_invoice_url) || null,
         id: stringValue(invoice.id),
         issued: formatDate(stringValue(invoice.issued_at)),
@@ -415,8 +418,13 @@ export function shapePortalBuildDetail(input: {
   const extractedContext = recordValue(input.build.extracted_context);
   const capturedAnswers = arrayValue(extractedContext.clarificationAnswers);
   const voice = input.voiceMemos[0];
+  const approvedQuote = input.quotes.find((quote) => quote.review_status === "approved" && quote.currency === "usd");
+  const amount = numberValue(approvedQuote?.amount_cents);
+  const checkoutAmount = input.build.whop_checkout_amount_cents;
   return {
     build,
+    payableUsdCents: build.status === "quoted" && amount > 0 && !input.build.paid_at
+      && !input.build.stripe_checkout_session_id && (checkoutAmount == null || checkoutAmount === amount) ? amount : null,
     transcript: stringValue(input.build.transcript),
     thread,
     threadTotal: Math.max(state?.postCount ?? 0, thread.length),
@@ -480,6 +488,7 @@ function shapeBuild(build: Row, quoteAmounts: Map<string, number>, state?: Conve
   const createdIso = stringValue(build.created_at);
   const updatedIso = stringValue(build.updated_at);
   const waitingOn = state?.waitingOn ?? null;
+  const reportedProgress = typeof build.delivery_percent === "number" ? build.delivery_percent : null;
   return {
     id,
     title: stringValue(build.title) || "Automation request",
@@ -491,7 +500,9 @@ function shapeBuild(build: Row, quoteAmounts: Map<string, number>, state?: Conve
       || "Ajani is reviewing the workflow and the next delivery decision.",
     category: stringValue(demand.demandCategory) || "Automation workflow",
     stepCount: steps.length,
-    progress: buildProgress(status),
+    progress: status === "live" ? 100 : reportedProgress ?? buildProgress(status),
+    progressReported: status === "live" || reportedProgress !== null,
+    progressSummary: stringValue(build.delivery_summary) || null,
     // Once the client has replied to a "Needs input" build, the next move is Ajani's.
     nextStep: status === "needs_attention" && waitingOn !== "client" ? "You replied. Ajani is reviewing your answer." : buildNextStep(status),
     needsClient: waitingOn === "client",
@@ -546,7 +557,9 @@ function shapeActivity(
     return {
       id: stringValue(event.id) || `${buildId}-${timestamp}`,
       title: eventCopy.title,
-      detail: build?.title || "Automation request",
+      detail: eventType === "delivery_progress"
+        ? stringValue(recordValue(event.payload).summary) || build?.title || "Automation request"
+        : build?.title || "Automation request",
       // A move to "Needs input" asks for an answer, so it opens the reply box.
       href: buildId ? `/portal/builds/${buildId}${asksForInput(eventType, recordValue(event.payload)) ? "#reply" : ""}` : "/portal/builds",
       timestamp,
@@ -606,9 +619,10 @@ function activityCopy(eventType: string, payload: Row = {}): Pick<PortalActivity
     }
   }
   switch (eventType) {
+    case "delivery_progress": return { title: `Progress updated to ${numberValue(payload.percent)}%`, tone: "active" };
     case "request_submitted": return { title: "Request received", tone: "active" };
     case "quote_created": return { title: "Proposal prepared", tone: "active" };
-    case "payment_received": return { title: "Build approved", tone: "complete" };
+    case "payment_received": return { title: "Payment received", tone: "complete" };
     case "build_started": return { title: "Build work started", tone: "active" };
     case "build_live": return { title: "Automation moved live", tone: "complete" };
     case "needs_attention": return { title: "A decision is needed", tone: "warning" };
@@ -659,6 +673,12 @@ function formatPrice(cents: number) {
 
 function formatMoney(cents: number) {
   return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(cents / 100);
+}
+
+function formatInvoiceAmount(cents: number, currency: string) {
+  return new Intl.NumberFormat("en-US", {
+    style: "currency", currency: /^[a-z]{3}$/i.test(currency) ? currency : "USD",
+  }).format(cents / 100);
 }
 
 function formatDate(value: string) {

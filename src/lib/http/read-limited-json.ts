@@ -9,6 +9,18 @@ export type LimitedJsonResult =
  * crossed so mutation handlers do not buffer an unbounded body.
  */
 export async function readLimitedJson(request: Request, maxBytes: number): Promise<LimitedJsonResult> {
+  const result = await readLimitedText(request, maxBytes);
+  if (result.status !== "ok") return result;
+  try {
+    return { status: "ok", value: JSON.parse(result.text) };
+  } catch {
+    return { status: "invalid" };
+  }
+}
+
+type LimitedTextResult = { status: "ok"; text: string } | { status: "invalid" } | { status: "too_large" };
+
+export async function readLimitedText(request: Request, maxBytes: number): Promise<LimitedTextResult> {
   if (!request.body) return { status: "invalid" };
 
   const reader = request.body.getReader();
@@ -36,7 +48,7 @@ export async function readLimitedJson(request: Request, maxBytes: number): Promi
 
     return {
       status: "ok",
-      value: JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)),
+      text: new TextDecoder("utf-8", { fatal: true }).decode(bytes),
     };
   } catch {
     return { status: "invalid" };

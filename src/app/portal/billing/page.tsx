@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { hasClerkCredentials } from "@/lib/clerk/config";
-import { loadPortalBilling, type PortalBillingData } from "@/lib/portal/dashboard";
+import { loadPortalBilling, portalSampleMode, type PortalBillingData } from "@/lib/portal/dashboard";
 import styles from "../portal.module.css";
 
 export const metadata: Metadata = { title: "Billing | Ajani Automation" };
@@ -17,10 +17,11 @@ export default async function BillingPage() {
     <header className={styles.pageHeader}>
       <div>
         <p className={styles.eyebrow}>Billing / Account</p>
-        <h1>Simple, approved, and in writing.</h1>
-        <span>Build pricing and ongoing care only appear after they are reviewed and connected to your workspace.</span>
+        <h1>Billing</h1>
+        <span>Pay approved build quotes through Whop and see recorded payments here.</span>
       </div>
     </header>
+    {portalSampleMode() ? <Link className={styles.workspaceLink} href="/portal/billing/preview">Preview a $1,000 client checkout</Link> : null}
 
     {!data.available ? <div className={styles.dataNotice} role="status"><i /><span>Billing records are temporarily unavailable. No payment action is required.</span></div> : null}
 
@@ -38,9 +39,8 @@ export default async function BillingPage() {
       </dl>
     </section> : <section className={styles.billingEmpty}>
       <div aria-hidden="true"><span>$</span><i /><i /></div>
-      <p className={styles.eyebrow}>No active billing</p>
-      <h2>Nothing is being charged through this workspace.</h2>
-      <p>You approve the scope and price in writing before any build or ongoing care plan begins. When billing is connected, its status and invoices will appear here.</p>
+      <h2>No care plan on file</h2>
+      <p>Open your build to see any approved quote and its payment options.</p>
       <Link href="/portal/builds">Review your requests <i aria-hidden="true">→</i></Link>
     </section>}
 
@@ -53,7 +53,7 @@ export default async function BillingPage() {
           <span>{invoice.issued}</span>
           <div><b>{invoice.amount}</b><small>Invoice {invoice.id.slice(0, 8).toUpperCase()}</small></div>
           <em data-status={invoice.status}>{invoice.statusLabel}</em>
-          {invoice.href ? <a href={invoice.href} rel="noreferrer" target="_blank">Open invoice ↗</a> : <span>Receipt pending</span>}
+          {invoice.href ? <a href={invoice.href} rel="noreferrer" target="_blank">Open invoice ↗</a> : <span>Payment record</span>}
         </article>)}
       </div> : <div className={styles.quietEmpty}>No invoices are connected to this workspace yet.</div>}
     </section>
