@@ -1,0 +1,52 @@
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: 18px 24px;
+  margin: 0;
+  padding: 20px;
+}
+
+.facts dt,
+.runs p,
+.table th {
+  color: var(--admin-muted);
+  font-size: 12px;
+}
+
+.facts dd {
+  margin: 5px 0 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.runs {
+  border-top: 1px solid var(--admin-line);
+  padding: 20px;
+}
+
+.runs h3 {
+  margin: 0 0 10px;
+  font-size: 14px;
+}
+
+.runs p {
+  margin: 0;
+}
+
+.tableWrap {
+  overflow-x: auto;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  text-align: left;
+}
+
+.table td,
+.table th {
+  border-top: 1px solid var(--admin-line);
+  padding: 11px 15px 11px 0;
+  white-space: nowrap;
+}

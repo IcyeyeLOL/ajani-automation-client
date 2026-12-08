@@ -2,8 +2,16 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { logoutAdminAction } from "@/app/admin/actions";
 
-/** The control desk frame for the client build pages, which live at their own URLs. */
-export function AdminBuildsShell({ children, sampleMode }: { children: ReactNode; sampleMode: boolean }) {
+/** The control desk frame for pages with their own URLs. */
+export function AdminBuildsShell({
+  children,
+  activePage = "builds",
+  sampleMode,
+}: {
+  children: ReactNode;
+  activePage?: "builds" | "bot-health";
+  sampleMode: boolean;
+}) {
   return <main className="admin-shell">
     <aside className="admin-sidebar">
       <div>
@@ -12,10 +20,11 @@ export function AdminBuildsShell({ children, sampleMode }: { children: ReactNode
       </div>
       <nav aria-label="Admin sections">
         <Link href="/admin"><span>01</span>Desk overview</Link>
-        <Link aria-current="page" href="/admin/builds"><span>08</span>Client builds</Link>
+        <Link aria-current={activePage === "builds" ? "page" : undefined} href="/admin/builds"><span>08</span>Client builds</Link>
+        <Link aria-current={activePage === "bot-health" ? "page" : undefined} href="/admin/bot-health">Bot Health</Link>
       </nav>
       <div className="admin-sidebar-foot">
-        <p><i className={sampleMode ? "sample" : "online"} />{sampleMode ? "SAMPLE DATA SHOWN, NOT LIVE" : "LIVE CLIENT DATA"}</p>
+        {activePage === "builds" ? <p><i className={sampleMode ? "sample" : "online"} />{sampleMode ? "SAMPLE DATA SHOWN, NOT LIVE" : "LIVE CLIENT DATA"}</p> : null}
         <form action={logoutAdminAction}><button type="submit">LOCK DESK</button></form>
       </div>
     </aside>
