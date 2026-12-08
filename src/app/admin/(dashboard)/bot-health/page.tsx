@@ -8,13 +8,39 @@ import styles from "./page.module.css";
 export const metadata: Metadata = { title: "Bot Health | Ajani Flow", robots: { index: false, follow: false } };
 
 const HEARTBEAT_DELAY_MS = 25 * 60 * 1000;
+const HEARTBEAT_MISSING_MS = 60 * 60 * 1000;
 const taskNames = { request: "LinkedInFollowup-Request", check: "LinkedInFollowup-Check" };
 const triggerLabels = { scheduled: "Scheduled", on_demand: "On demand", unverified: "Unverified" };
+const unavailableSignals = {
+  unconfigured: { tone: "yellow", text: "Bot Health is awaiting a host configuration." },
+  waiting: { tone: "yellow", text: "Waiting for the laptop’s first heartbeat." },
+  unavailable: { tone: "red", text: "Bot Health is temporarily unavailable. Refresh to try again." },
+} satisfies Record<string, HealthSignal>;
 const utcTime = new Intl.DateTimeFormat("en-US", {
   dateStyle: "medium",
   timeStyle: "medium",
   timeZone: "UTC",
 });
+
+type HealthSignal = { tone: "green" | "yellow" | "red"; text: string };
+
+function Signal({ tone, text }: HealthSignal) {
+  return <span className={styles.signal} data-tone={tone}>{text}</span>;
+}
+
+function reporterSignal(ageMs: number): HealthSignal {
+  if (ageMs >= HEARTBEAT_MISSING_MS) return { tone: "red", text: "No recent heartbeat" };
+  if (ageMs >= HEARTBEAT_DELAY_MS) return { tone: "yellow", text: "Heartbeat delayed" };
+  return { tone: "green", text: "Reporting" };
+}
+
+function taskSignal(task: BotHealthTaskStatus): HealthSignal {
+  if (task.registered === null) return { tone: "yellow", text: "Registration unknown" };
+  if (!task.registered) return { tone: "red", text: "Task missing" };
+  if (task.lastResult === null) return { tone: "yellow", text: "Registered · Result unknown" };
+  if (task.lastResult === 0) return { tone: "green", text: "Registered · Scheduler OK" };
+  return { tone: "red", text: "Registered · Run needs attention" };
+}
 
 function ReportTime({ value }: { value: string | null }) {
   return value ? <time dateTime={value}>{utcTime.format(new Date(value))} UTC</time> : "Unknown";
@@ -25,11 +51,10 @@ function label(value: string) {
 }
 
 function TaskRuns({ name, task, receipts }: { name: string; task: BotHealthTaskStatus; receipts: BotHealthStoredReceipt[] }) {
-  const registration = task.registered === null ? "Unknown" : task.registered ? "Registered" : "Missing";
   return <article className="admin-panel">
-    <header className="admin-panel-head">
+    <header className={`admin-panel-head ${styles.panelHeader}`}>
       <h2>{name}</h2>
-      <span>{registration}</span>
+      <Signal {...taskSignal(task)} />
     </header>
     <dl className={styles.facts}>
       <div><dt>Last scheduler result</dt><dd>{task.lastResult ?? "Unknown"}</dd></div>
@@ -76,9 +101,9 @@ export default async function BotHealthPage() {
     <div className="admin-section-stack">
       {health.status === "available" ? <>
         <article className="admin-panel">
-          <header className="admin-panel-head">
+          <header className={`admin-panel-head ${styles.panelHeader}`}>
             <h2>Windows reporter</h2>
-            <span>{health.loadedAt - Date.parse(health.observation.received_at) > HEARTBEAT_DELAY_MS ? "Heartbeat delayed" : "Reporting"}</span>
+            <Signal {...reporterSignal(health.loadedAt - Date.parse(health.observation.received_at))} />
           </header>
           <dl className={styles.facts}>
             <div><dt>Host</dt><dd>{health.observation.host_id}</dd></div>
@@ -93,11 +118,7 @@ export default async function BotHealthPage() {
           lastRunAt: health.observation[`${task}_last_run_at`],
           nextRunAt: health.observation[`${task}_next_run_at`],
         }} />)}
-      </> : <p className="admin-data-notice" role="status">{
-        health.status === "unconfigured" ? "Bot Health is awaiting a host configuration."
-          : health.status === "waiting" ? "Waiting for the laptop’s first heartbeat."
-            : "Bot Health is temporarily unavailable. Refresh to try again."
-      }</p>}
+      </> : <p className="admin-data-notice" role="status"><Signal {...unavailableSignals[health.status]} /></p>}
     </div>
   </AdminBuildsShell>;
 }

@@ -61,13 +61,15 @@ describe("Bot Health page", () => {
 
   it("shows received time separately and does not equate a scheduler success with a functional result", async () => {
     const html = renderToStaticMarkup(await BotHealthPage());
-    expect(html).toContain("Reporting");
+    expect(html).toContain('data-tone="green">Reporting');
     expect(html).toContain("Last heartbeat received");
     expect(html).toContain(RECEIVED);
     expect(html).toContain(OBSERVED);
     expect(html).toContain("LinkedInFollowup-Request");
     expect(html).toContain("LinkedInFollowup-Check");
     expect(html).toContain("Last scheduler result");
+    expect(html).toContain('data-tone="green">Registered · Scheduler OK');
+    expect(html).toContain('data-tone="yellow">Registration unknown');
     expect(html).toContain("Action required");
     expect(html).toContain("Request retry");
     expect(html).toContain("Unverified");
@@ -75,14 +77,29 @@ describe("Bot Health page", () => {
     expect(html).toContain("Expired receipts reported");
   });
 
-  it("marks the heartbeat delayed based on when the server last accepted it", async () => {
-    mocks.read.mockResolvedValueOnce({ ...health, loadedAt: Date.parse("2026-12-08T17:36:00Z") });
-    expect(renderToStaticMarkup(await BotHealthPage())).toContain("Heartbeat delayed");
+  it.each([
+    [24, "green", "Reporting"],
+    [25, "yellow", "Heartbeat delayed"],
+    [59, "yellow", "Heartbeat delayed"],
+    [60, "red", "No recent heartbeat"],
+  ])("shows the heartbeat signal at %i minutes since the server accepted it", async (minutes, tone, text) => {
+    mocks.read.mockResolvedValueOnce({ ...health, loadedAt: Date.parse(RECEIVED) + minutes * 60_000 });
+    expect(renderToStaticMarkup(await BotHealthPage())).toContain(`data-tone="${tone}">${text}`);
+  });
+
+  it("shows nonzero scheduler results and missing tasks in red", async () => {
+    mocks.read.mockResolvedValueOnce({
+      ...health,
+      observation: { ...health.observation, request_last_result: 2, check_registered: false },
+    });
+    const html = renderToStaticMarkup(await BotHealthPage());
+    expect(html).toContain('data-tone="red">Registered · Run needs attention');
+    expect(html).toContain('data-tone="red">Task missing');
   });
 
   it("distinguishes absent receipts from an unavailable database", async () => {
     mocks.read.mockResolvedValueOnce({ status: "waiting" }).mockResolvedValueOnce({ status: "unavailable" });
-    expect(renderToStaticMarkup(await BotHealthPage())).toContain("Waiting for the laptop");
-    expect(renderToStaticMarkup(await BotHealthPage())).toContain("temporarily unavailable");
+    expect(renderToStaticMarkup(await BotHealthPage())).toContain('data-tone="yellow">Waiting for the laptop');
+    expect(renderToStaticMarkup(await BotHealthPage())).toContain('data-tone="red">Bot Health is temporarily unavailable');
   });
 });
