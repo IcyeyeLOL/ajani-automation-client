@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { waitForRouteEntrance } from "./helpers/route-entrance";
 
 test.use({ viewport: { width: 1440, height: 1000 } });
 
@@ -29,10 +30,36 @@ async function openStage(page: Page) {
 
 async function pose(object: Locator) {
   return object.evaluate((element) => {
-    const box = element.getBoundingClientRect();
+    const bounds = element.getBoundingClientRect();
+    const scene = element.closest("[data-artifact-step]");
+    if (!scene) throw new Error("The motion object is outside the demo scene");
+    const sceneBounds = scene.getBoundingClientRect();
     const style = getComputedStyle(element);
-    return { x: box.x, y: box.y, width: box.width, height: box.height, transform: style.transform, opacity: style.opacity, clipPath: style.clipPath };
+    return {
+      box: {
+        x: bounds.x - sceneBounds.x,
+        y: bounds.y - sceneBounds.y,
+        width: bounds.width,
+        height: bounds.height,
+      },
+      style: {
+        transform: style.transform,
+        translate: style.translate,
+        rotate: style.rotate,
+        opacity: style.opacity,
+        clipPath: style.clipPath,
+      },
+    };
   });
+}
+
+async function expectPoseToMatch(object: Locator, reference: Awaited<ReturnType<typeof pose>>) {
+  const current = await pose(object);
+  expect(current.style).toEqual(reference.style);
+  // Page scrolling can introduce subpixel rounding into relative geometry.
+  for (const key of ["x", "y", "width", "height"] as const) {
+    expect(current.box[key], `Scene-relative ${key}`).toBeCloseTo(reference.box[key], 2);
+  }
 }
 
 async function finishWorkflowWithClock(page: Page) {
@@ -144,19 +171,29 @@ test("showcase cycles all workflows and cancels hidden and mobile transitions", 
 for (const scenario of scenarios) {
   test(`${scenario.label}: objects move, pause freezes them, and inspection settles the output`, async ({ page }) => {
     await openStage(page);
+    await waitForRouteEntrance(theatre(page));
     await theatre(page).getByRole("tab", { name: new RegExp(scenario.label) }).click();
     await page.getByRole("button", { name: "Play this workflow", exact: true }).click();
     await expect(theatre(page)).toHaveAttribute("data-mode", "playing");
     const source = artifact(page).locator('[data-motion-object="source"]');
     const movingObject = source;
     const initialPose = await pose(movingObject);
-    await expect.poll(() => pose(movingObject), { timeout: 2_000 }).not.toEqual(initialPose);
+    await expect.poll(async () => (await pose(movingObject)).style, { timeout: 2_000 })
+      .not.toEqual(initialPose.style);
     await page.getByRole("button", { name: "Pause this workflow", exact: true }).click();
     await expect(theatre(page)).toHaveAttribute("data-mode", "paused");
+    // The DOM can report paused before the browser commits its pending CSS pause.
+    await expect.poll(() => artifact(page).evaluate((scene) => {
+      const animations = scene.getAnimations({ subtree: true })
+        .filter((animation) => animation instanceof CSSAnimation);
+      return animations.some((animation) => animation.playState === "paused")
+        && animations.every((animation) => !animation.pending
+          && (animation.playState === "paused" || animation.playState === "finished"));
+    }), { message: "The scene's CSS animations have committed their pause" }).toBe(true);
     const pausedStep = await artifact(page).getAttribute("data-artifact-step");
     const frozenPose = await pose(movingObject);
     await page.waitForTimeout(350);
-    expect(await pose(movingObject)).toEqual(frozenPose);
+    await expectPoseToMatch(movingObject, frozenPose);
     await page.waitForTimeout(3_050);
     await expect(artifact(page)).toHaveAttribute("data-artifact-step", pausedStep!);
     await page.getByRole("button", { name: "Play this workflow", exact: true }).click();
@@ -168,7 +205,7 @@ for (const scenario of scenarios) {
     await expect(output).toHaveCSS("opacity", "1");
     const settledPose = await pose(output);
     await page.waitForTimeout(250);
-    expect(await pose(output)).toEqual(settledPose);
+    await expectPoseToMatch(output, settledPose);
     const typedCharacters = output.locator('p > span[aria-hidden="true"] > span');
     if (await typedCharacters.count()) {
       expect(await typedCharacters.evaluateAll((letters) => letters.every((letter) => Number(getComputedStyle(letter).opacity) >= 0.99))).toBe(true);

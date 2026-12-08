@@ -166,14 +166,14 @@ test("homepage and approach reveal readable content without IntersectionObserver
   await page.addInitScript(() => { Reflect.deleteProperty(window, "IntersectionObserver"); });
   await page.goto("/");
   expect(await page.evaluate(() => typeof IntersectionObserver)).toBe("undefined");
-  for (const name of [
-    "Tell us where the work sucks. We fix it.",
-    "Different businesses, the same gap.",
-    "Private by default. Clear by design.",
-  ]) await expectOpaqueContent(page.getByRole("heading", { name, exact: true }));
-  const proof = page.getByRole("complementary", { name: "Real client system" });
-  await expect(proof).toHaveAttribute("data-client-proof-active", "true");
-  await expectOpaqueContent(proof.locator('[data-client-proof-result="true"]'));
+  const home = page.getByRole("main");
+  await expectOpaqueContent(home.getByRole("heading", { level: 1 }));
+  for (const id of ["proof-rail-title", "client-work-title", "delivery-process-title", "faq-title"]) {
+    await expectOpaqueContent(home.getByRole("heading", { level: 2 }).and(home.locator("#" + id)));
+  }
+  const proof = home.getByRole("group", { name: "Client proof carousel" });
+  await expect(proof).toHaveAttribute("data-carousel-state", "playing");
+  await expectOpaqueContent(proof.getByRole("heading", { name: "Dexter", exact: true }));
 
   await page.goto("/approach");
   expect(await page.evaluate(() => typeof IntersectionObserver)).toBe("undefined");
