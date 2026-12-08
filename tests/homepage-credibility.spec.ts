@@ -110,6 +110,11 @@ test("credibility homepage exposes proof, process, and honest prelaunch states",
   })).toBeLessThanOrEqual(3);
   const currentIndex = Number(await carousel.getAttribute("data-active-index"));
   const currentSlide = testimonialRail.locator(`[data-proof-slide-index="${currentIndex}"]`);
+  // Manual pause finishes its snap to the nearest card before holding still.
+  await expect.poll(() => currentSlide.evaluate((slide) => {
+    const transform = getComputedStyle(slide).transform;
+    return transform === "none" ? null : new DOMMatrixReadOnly(transform).m41;
+  })).toBe(0);
   const pausedLeft = (await currentSlide.boundingBox())!.x;
   await page.waitForTimeout(300);
   expect(Math.abs((await currentSlide.boundingBox())!.x - pausedLeft)).toBeLessThan(2);

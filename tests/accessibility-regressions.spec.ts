@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { waitForRouteEntrance } from "./helpers/route-entrance";
 
 test("shared public chrome exposes a first-focusable skip link", async ({ page }) => {
   await page.goto("/");
@@ -51,6 +52,7 @@ test("workflow CTA and mobile navigation targets remain usable", async ({ page }
   await page.evaluate(() => document.fonts.ready);
 
   const workflowCta = page.locator("main").getByRole("link", { name: "Discuss a workflow" });
+  await waitForRouteEntrance(workflowCta);
   const before = await workflowCta.evaluate((node) => {
     const rect = node.getBoundingClientRect();
     return { height: rect.height, width: rect.width };

@@ -24,7 +24,7 @@ async function timelineAnimationFrame(page: Page) {
       names: animations
         .filter((animation): animation is CSSAnimation => animation instanceof CSSAnimation)
         .map((animation) => animation.animationName),
-      playState: trace?.playState ?? "missing",
+      playState: trace?.pending ? "pending" : trace?.playState ?? "missing",
     };
   });
 }
@@ -35,14 +35,17 @@ test("how-it-works runs one ordered wide handoff and reaches a fully settled fin
   await page.goto("/");
 
   const timeline = page.locator(timelineSelector);
-  await expect(timeline).toHaveAttribute("aria-labelledby", "how-it-works-title");
+  const heading = page.locator("#process").getByRole("heading", { level: 2 });
+  await expect(heading).toHaveAttribute("id", /\S+/);
+  await expect(timeline).toHaveRole("list");
+  await expect(timeline).toHaveAttribute("aria-labelledby", await heading.getAttribute("id") ?? "");
+  await expect(timeline).toHaveAccessibleName(await heading.innerText());
   await expect(timeline).toHaveAttribute("data-process-layout", "wide");
   await expect(timeline).toHaveAttribute("data-process-duration", "4.15s");
   await expect(timeline).toHaveAttribute("data-process-iteration-count", "1");
   await expect(timeline).toHaveAttribute("data-process-phase", "idle");
   await expect(timeline).toHaveAttribute("data-process-paused", "true");
   await expect(timeline.getByRole("listitem")).toHaveCount(4);
-  await expect(page.getByRole("list", { name: "You will know exactly what happens next." })).toHaveCount(1);
   expect((await timelineAnimationFrame(page)).names).toEqual([]);
 
   await timeline.evaluate((element) => {
@@ -90,7 +93,8 @@ test("how-it-works pauses its wide animation clock offscreen and while the docum
   await expect.poll(async () => (await timelineAnimationFrame(page)).currentTime, { timeout: 10_000 })
     .toBeGreaterThan(80);
 
-  await page.getByRole("heading", { name: "Tell us where the work sucks. We fix it." }).scrollIntoViewIfNeeded();
+  await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+  await expect(timeline).not.toBeInViewport();
   await expect(timeline).toHaveAttribute("data-process-paused", "true");
   await expect.poll(async () => (await timelineAnimationFrame(page)).playState).toBe("paused");
   const offscreenFrame = await timelineAnimationFrame(page);
@@ -107,6 +111,7 @@ test("how-it-works pauses its wide animation clock offscreen and while the docum
     document.dispatchEvent(new Event("visibilitychange"));
   });
   await expect(timeline).toHaveAttribute("data-process-paused", "true");
+  await expect.poll(async () => (await timelineAnimationFrame(page)).playState).toBe("paused");
   const hiddenFrame = await timelineAnimationFrame(page);
   await page.waitForTimeout(400);
   const heldHiddenFrame = await timelineAnimationFrame(page);
@@ -117,9 +122,10 @@ test("how-it-works pauses its wide animation clock offscreen and while the docum
     document.dispatchEvent(new Event("visibilitychange"));
   });
   await expect(timeline).toHaveAttribute("data-process-paused", "false");
+  await expect.poll(async () => (await timelineAnimationFrame(page)).playState).toBe("running");
   const resumedFrame = await timelineAnimationFrame(page);
-  await page.waitForTimeout(300);
-  expect((await timelineAnimationFrame(page)).currentTime - resumedFrame.currentTime).toBeGreaterThan(150);
+  await expect.poll(async () => (await timelineAnimationFrame(page)).currentTime - resumedFrame.currentTime)
+    .toBeGreaterThan(150);
   expect(errors).toEqual([]);
 });
 

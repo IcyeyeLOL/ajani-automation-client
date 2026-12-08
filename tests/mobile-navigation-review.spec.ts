@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { waitForRouteEntrance } from "./helpers/route-entrance";
 
 async function readBackdropFilters(element: Locator) {
   return element.evaluate((node) => {
@@ -83,6 +84,7 @@ test("mobile home header stays opaque over the client proof section", async ({ p
 
   const header = page.locator('header[data-variant="marketing"][data-tone="light"]');
   await expect(header).toHaveCount(1);
+  await waitForRouteEntrance(header);
   await expect(header).toHaveCSS("background-color", "rgb(251, 250, 247)");
   await expectBackdropFilter(header, "none");
 

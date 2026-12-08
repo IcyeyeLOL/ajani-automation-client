@@ -153,6 +153,14 @@ for (const scenario of scenarios) {
     await expect.poll(() => pose(movingObject), { timeout: 2_000 }).not.toEqual(initialPose);
     await page.getByRole("button", { name: "Pause this workflow", exact: true }).click();
     await expect(theatre(page)).toHaveAttribute("data-mode", "paused");
+    // The DOM can report paused before the browser commits its pending CSS pause.
+    await expect.poll(() => artifact(page).evaluate((scene) => {
+      const animations = scene.getAnimations({ subtree: true })
+        .filter((animation) => animation instanceof CSSAnimation);
+      return animations.some((animation) => animation.playState === "paused")
+        && animations.every((animation) => !animation.pending
+          && (animation.playState === "paused" || animation.playState === "finished"));
+    }), { message: "The scene's CSS animations have committed their pause" }).toBe(true);
     const pausedStep = await artifact(page).getAttribute("data-artifact-step");
     const frozenPose = await pose(movingObject);
     await page.waitForTimeout(350);
