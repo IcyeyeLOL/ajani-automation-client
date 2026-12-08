@@ -160,6 +160,9 @@ describe("sample daily values", () => {
     const page = impressions.filter((row) => row.dimension === "ajani-automation").map((row) => row.value);
     expect(personal).not.toEqual(page);
     expect(sampleMetricRows("youtube.views", TODAY).map((row) => row.value)).not.toEqual(sampleMetricRows("instagram.reach", TODAY).map((row) => row.value));
+    const viewers = sampleMetricRows("instagram.viewers", TODAY);
+    expect(viewers).not.toEqual(sampleMetricRows("instagram.reach", TODAY));
+    expect(viewers).not.toEqual(sampleMetricRows("instagram.views", TODAY));
   });
 
   it("are whole counts, whole cents and hours with at most two decimals, never negative", () => {
@@ -442,7 +445,7 @@ describe("sample metric series", () => {
   });
 
   it("adds daily values for flows, per bucket, across the range and across the previous window", () => {
-    const keys = ["linkedin.impressions", "youtube.watch_hours", "outreach.touches", "revenue.cash_collected"];
+    const keys = ["linkedin.impressions", "youtube.watch_hours", "instagram.viewers", "outreach.touches", "revenue.cash_collected"];
     for (const grain of ["day", "week", "month"] as const) {
       const result = run(keys, { grain, from: grain === "day" ? "2026-09-01" : "2026-07-01" });
       for (const key of keys) {

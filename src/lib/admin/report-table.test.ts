@@ -301,6 +301,31 @@ Instagram,2026-10-08,73,900
     expect(counted.refused.map((note) => note.reason)).toEqual(["A Instagram number from Cold calls rows", "The values to count aren't in the list"]);
   });
 
+  it("requires exact daily Instagram viewers instead of deriving them from other columns or post counts", () => {
+    const daily = read("Date,Unique Views,Estimated Audience\n2026-10-15,31,27", "instagram.csv");
+    expect(daily.values).toEqual([]);
+    expect(daily.questions.map(({ header }) => header)).toEqual(["Estimated Audience"]);
+    expect(daily.questions[0].candidates).not.toContain("instagram.viewers");
+
+    const posts = read("Date,Format,Viewers\n2026-10-15,Reel,10\n2026-10-15,Photo,20", "instagram.csv");
+    expect(posts.values).toEqual([]);
+    expect(countLog(posts.logs[0], [
+      { metricKey: "instagram.viewers", columnId: null, equals: [], amountColumnId: null },
+    ], metrics)).toMatchObject({
+      values: [],
+      refused: [{ reason: "Viewers requires an exact daily count of unique accounts" }],
+    });
+  });
+
+  it("omits viewers for rows that identify an individual post", () => {
+    const result = read("Date,Post ID,Viewers\n2026-10-14,post-a,38\n2026-10-15,,25\n2026-10-15,post-b,49", "instagram.csv");
+    expect(result.values.map(({ metricKey, date, value }) => [metricKey, date, value])).toEqual([["instagram.viewers", "2026-10-15", 25]]);
+    expect(result.notUsed).toEqual([
+      { item: "Instagram Viewers on 2026-10-14", reason: "Viewers for an individual post can't be used as the account's daily count" },
+      { item: "Instagram Viewers on 2026-10-15", reason: "Viewers for an individual post can't be used as the account's daily count" },
+    ]);
+  });
+
   it("never reads a list of people, and never hands it on", () => {
     const leads = read("Name,Email,Company,Date added\nJane Doe,jane@example.com,Acme,2026-10-14\n", "dripify-leads.csv");
     expect(leads.people).toBe(true);

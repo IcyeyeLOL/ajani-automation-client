@@ -211,6 +211,13 @@ describe("trend saved view", () => {
     expect(viewPicks({ picks: { key: many } }, trendViews[0], new Set(many))).toEqual(many.slice(0, MAX_TREND_PICKS));
     expect(trendViews.every((item) => item.suggested.length <= MAX_TREND_PICKS)).toBe(true);
   });
+
+  it("suggests Instagram Viewers as a separate chart alongside Reach and Views", () => {
+    const view = trendViews.find((item) => item.id === "instagram")!;
+    const audience = ["instagram.reach", "instagram.views", "instagram.viewers"];
+    expect(viewPicks({ picks: {} }, view, new Set(audience))).toEqual(audience);
+    expect(viewPicks({ picks: { instagram: ["instagram.views"] } }, view, new Set(audience))).toEqual(["instagram.views"]);
+  });
 });
 
 describe("trend cards", () => {

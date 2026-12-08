@@ -48,6 +48,18 @@ describe("the breakdown of an import", () => {
     ]);
   });
 
+  it("describes Instagram Viewers as a sum of reported daily counts", () => {
+    const digests = digestRows([
+      { metricKey: "instagram.viewers", label: "Instagram viewers", unit: "count", aggregation: "sum", date: "2026-10-18", value: 17 },
+      { metricKey: "instagram.viewers", label: "Instagram viewers", unit: "count", aggregation: "sum", date: "2026-10-20", value: 0 },
+      { metricKey: "instagram.views", label: "Instagram views", unit: "count", aggregation: "sum", date: "2026-10-20", value: 50 },
+    ]);
+    expect(digests[0].sentences).toContain("Daily viewer counts add up to 17 across 2 reported days.");
+    expect(conclusionFacts(digests)).toContainEqual({
+      id: expect.any(String), text: "Instagram viewers (sum of daily counts), Oct 18 – Oct 20 (2 days given)", value: "17",
+    });
+  });
+
   it("numbers the facts the AI agent may use, most telling first", () => {
     const facts = conclusionFacts(digests);
     expect(facts.slice(0, 5)).toEqual([

@@ -114,6 +114,7 @@ export const SAMPLE_DEFINITIONS: MetricDefinition[] = [
   definition("instagram.followers", "content", "Instagram followers", "Account followers on the recorded day.", "count", "last", "manual"),
   definition("instagram.reach", "content", "Instagram reach", "Accounts reached during the recorded day or period. Added up across days, so an account reached on two days counts twice.", "count", "sum", "manual"),
   definition("instagram.views", "content", "Instagram views", "Views during the recorded day or period.", "count", "sum", "manual"),
+  definition("instagram.viewers", "content", "Instagram viewers", "Daily viewer count reported by Instagram. Period totals sum the daily counts, so an account can count on multiple days.", "count", "sum", "manual"),
   definition("instagram.interactions", "content", "Instagram interactions", "Likes, comments, shares, saves and replies during the recorded day or period.", "count", "sum", "manual"),
   definition("instagram.comments", "content", "Instagram comments", "Comments during the recorded day or period.", "count", "sum", "manual"),
   definition("instagram.likes", "content", "Instagram likes", "Likes during the recorded day or period.", "count", "sum", "manual"),
@@ -393,6 +394,7 @@ function buildInstagram(line: Timeline): RowMap {
   const pause = postingBreak(line, 1);
   const posts = publishing("instagram.posts_published", "", line, [0.35, 0.45, 0.2, 0.5, 0.25, 0.45, 0.3], 0.05, pause);
   const reach = (day: number) => between(280, 1_100, rand("instagram.reach", line.dates[day])) * audience(day);
+  const viewers = (day: number) => between(200, 680, rand("instagram.viewers", line.dates[day])) * audience(day);
   const gained = new Array<number>(line.dates.length).fill(0);
   const lost = new Array<number>(line.dates.length).fill(0);
   for (let index = 0; index <= YESTERDAY_INDEX; index += 1) {
@@ -408,6 +410,7 @@ function buildInstagram(line: Timeline): RowMap {
     lost[index] = countEvents(1.3, "instagram.unfollowed", date);
     addRow(rows, "instagram.reach", date, "", reached);
     addRow(rows, "instagram.views", date, "", Math.round(reached * between(1.5, 2.4, unit("views"))));
+    addRow(rows, "instagram.viewers", date, "", Math.round(between(55, 135, unit("viewers")) * audience(index) + postReach(posts, index, [1, 0.45, 0.18], viewers)));
     addRow(rows, "instagram.likes", date, "", likes);
     addRow(rows, "instagram.comments", date, "", comments);
     addRow(rows, "instagram.saves", date, "", saves);

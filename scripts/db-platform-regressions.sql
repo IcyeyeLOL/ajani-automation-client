@@ -45,6 +45,30 @@ begin
   if not failed then raise exception 'youtube.total_views must only be written by its integration'; end if;
 
   ---------------------------------------------------------------------------
+  -- Instagram viewer counts are imported daily and summed without filling gaps.
+  ---------------------------------------------------------------------------
+  if not exists (
+    select 1
+    from jsonb_array_elements(public.load_analytics_catalog() -> 'metrics') as metric(definition)
+    where metric.definition @> '{
+      "metric_key": "instagram.viewers", "source": "instagram", "category": "content",
+      "unit": "count", "aggregation": "sum", "entry_mode": "manual", "chartable": true
+    }'::jsonb
+  ) then
+    raise exception 'Instagram viewers must be chartable and writable through manual imports';
+  end if;
+  written := public.upsert_analytics_metric_values(jsonb_build_array(
+    jsonb_build_object('metricKey', 'instagram.viewers', 'date', today - 3, 'value', 18),
+    jsonb_build_object('metricKey', 'instagram.viewers', 'date', today - 1, 'value', 12)
+  ), 'manual', 'admin');
+  if written <> 2 then raise exception 'both daily Instagram viewer counts must be stored'; end if;
+  payload := public.load_analytics_series(array['instagram.viewers'], 'day', today - 3, today - 1);
+  if payload #> '{series,0,values}' is distinct from '[18, null, 12]'::jsonb
+    or (payload #>> '{series,0,current}')::numeric is distinct from 30 then
+    raise exception 'Instagram viewer counts must sum within the period and leave missing days blank, got %', payload -> 'series';
+  end if;
+
+  ---------------------------------------------------------------------------
   -- Reddit: content and DM outreach are logged by hand; the reply rate is derived.
   ---------------------------------------------------------------------------
   perform public.upsert_analytics_metric_values(jsonb_build_array(

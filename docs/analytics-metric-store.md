@@ -183,6 +183,8 @@ Code: `src/lib/admin/report-table.ts` (the reader), `report-import.ts` (the agen
 
 **Import numbers** sits at the top of Trends. It takes Muse reports, platform exports, cold-call logs, screenshots, and sales or revenue sheets: PDF, CSV/TSV, Markdown or text, PNG, JPEG or WEBP, up to 10 files at a time, 4 MB each. Every hand-logged number can be filled: Instagram, YouTube, LinkedIn and Reddit, cold calls, sales and revenue (`entry_mode = 'manual'`, units count, hours or money). Nothing is saved until the owner reviews the rows and presses Save.
 
+**Instagram Viewers** tracks the account-level Viewers count reported by Instagram Insights for a single day. Use a dated `viewers` column. Reach and Views have their own columns. Period Viewers totals do not go in a daily row. Trends adds up the daily counts for longer periods, so a person who viewed on two days can count twice.
+
 **Why it was rebuilt (2026-10-18).** The owner's `social-analytics-combined-2026-09-18_to_2026-10-17.csv` holds Instagram and LinkedIn rows in one table with a `platform` column. The old reader picked one platform per table, using columns only Instagram has, and ignored the `platform` column. As a result:
 
 - LinkedIn's follower counts were saved as `instagram.followers` (2,362–2,533, Sep 18 – Oct 17).
@@ -262,7 +264,7 @@ A column with a few possible meanings becomes a question, with its cells attache
 - Direct Anthropic first when `AI_PRIMARY_PROVIDER=anthropic` and `ANTHROPIC_API_KEY` is set (`REPORT_IMPORT_ANTHROPIC_MODEL`, default `claude-opus-5-5`). Otherwise the AI Gateway (`REPORT_IMPORT_MODEL`, default `anthropic/claude-opus-5-5`, Anthropic only, prompt training disallowed). The Gateway's free tier can't call Claude models.
 - Effort `medium` (`low` for conclusions), `maxRetries: 0`.
 - One deadline per request: 55 s of the route's 60 s. A second provider is tried only with 15 s or more left.
-- Prompt versions are `report-import-v3` and `report-conclusion-v1`. Logs record the task, timings and token counts, never values.
+- Prompt versions are `report-import-v4` and `report-conclusion-v2`. Logs record the task, timings and token counts, never values.
 
 **Without a working key:**
 

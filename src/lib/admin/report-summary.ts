@@ -37,6 +37,7 @@ const PLATFORMS = new Set(["instagram", "linkedin", "youtube", "reddit"]);
 const PUBLISHED = /\.(posts|videos)_published$/;
 /** Names that read badly after a number. */
 const NOUNS: Record<string, string> = { "instagram.reach": "accounts reached" };
+const INSTAGRAM_VIEWERS = "instagram.viewers";
 const HALVES_MIN_DAYS = 14;
 const MAX_FACTS = 60;
 
@@ -104,7 +105,11 @@ function sentencesFor(digests: MetricDigest[]) {
     else sentences.push(`${capital(stock.name)} went from ${value(stock, start.value)} to ${value(stock, end.value)} (${change(stock, start.value, end.value)}).`);
   }
   const flows = digests.filter((item) => item.aggregation === "sum" && item.total !== null);
-  const main = flows.filter((item) => !PUBLISHED.test(item.metricKey) && (item.total ?? 0) > 0).slice(0, 3);
+  const viewers = flows.find((item) => item.metricKey === INSTAGRAM_VIEWERS);
+  if (viewers?.total != null) {
+    sentences.push(`Daily viewer counts add up to ${value(viewers, viewers.total)} across ${viewers.days} reported ${viewers.days === 1 ? "day" : "days"}.`);
+  }
+  const main = flows.filter((item) => item.metricKey !== INSTAGRAM_VIEWERS && !PUBLISHED.test(item.metricKey) && (item.total ?? 0) > 0).slice(0, 3);
   if (main.length) sentences.push(`${capital(listWords(main.map((item) => `${value(item, item.total!)} ${NOUNS[item.metricKey] ?? item.name}`)))} in total.`);
   const top = main[0];
   if (top?.halves && top.halves.first.total > 0) {
@@ -141,10 +146,11 @@ export function conclusionFacts(digests: SourceDigest[]): ConclusionFact[] {
         continue;
       }
       if (digest.total === null) continue;
-      add(`${digest.label}, ${range(digest.from, digest.to)} (${digest.days} ${digest.days === 1 ? "day" : "days"} given)`, format(digest.total));
+      const totalLabel = digest.metricKey === INSTAGRAM_VIEWERS ? `${digest.label} (sum of daily counts)` : digest.label;
+      add(`${totalLabel}, ${range(digest.from, digest.to)} (${digest.days} ${digest.days === 1 ? "day" : "days"} given)`, format(digest.total));
       if (digest.halves) {
-        add(`${digest.label}, ${range(digest.halves.first.from, digest.halves.first.to)}`, format(digest.halves.first.total));
-        add(`${digest.label}, ${range(digest.halves.second.from, digest.halves.second.to)}`, format(digest.halves.second.total));
+        add(`${totalLabel}, ${range(digest.halves.first.from, digest.halves.first.to)}`, format(digest.halves.first.total));
+        add(`${totalLabel}, ${range(digest.halves.second.from, digest.halves.second.to)}`, format(digest.halves.second.total));
         if (digest.halves.first.total > 0) add(`${digest.label}, second half against the first`, ratioWords(digest.halves.first.total, digest.halves.second.total));
       }
       if (digest.best && !PUBLISHED.test(digest.metricKey)) add(`${digest.label}, best day`, `${day(digest.best.date)} (${format(digest.best.value)})`);

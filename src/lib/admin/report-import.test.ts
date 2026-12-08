@@ -323,6 +323,50 @@ describe("reading a file", () => {
     ]);
   });
 
+  it("imports exact daily Instagram viewers separately from Views and Accounts Reached", async () => {
+    const csv = [
+      "platform,date,window,unique_viewers,views,accounts_reached",
+      "instagram,2026-10-13,Daily,21,53,29",
+      "instagram,2026-10-14,1 day,0,12,8",
+      "instagram,2026-10-15,2026-10-15,,5,4",
+      "instagram,2026-10-15,2026-10-15 to 2026-10-16,701,,",
+      "linkedin,2026-10-16,,9,,",
+    ].join("\n");
+    const result = await extractReportValues({
+      bytes: encode(csv), fileName: "social-analytics.csv", metrics: sample, today,
+    });
+
+    expect(mocks.generateText).not.toHaveBeenCalled();
+    if (result.status !== "ok") throw new Error("expected ok");
+    expect(result.rows.map(({ metricKey, date, value }) => [metricKey, date, value])).toEqual([
+      ["instagram.reach", "2026-10-13", 29], ["instagram.reach", "2026-10-14", 8], ["instagram.reach", "2026-10-15", 4],
+      ["instagram.viewers", "2026-10-13", 21], ["instagram.viewers", "2026-10-14", 0],
+      ["instagram.views", "2026-10-13", 53], ["instagram.views", "2026-10-14", 12], ["instagram.views", "2026-10-15", 5],
+    ]);
+    expect(result.notUsed).toContainEqual({ item: "Instagram Viewers on 2026-10-15", reason: "A unique count for a whole period can't be split into days" });
+  });
+
+  it("asks the document reader to report only explicitly labelled daily Instagram viewers", async () => {
+    const definition = metric("instagram.viewers", { label: "Instagram viewers" });
+    mocks.generateText.mockResolvedValue({ output: {
+      fileSummary: "An Instagram insights report.", reportDate: today,
+      values: [
+        { metricKey: "instagram.viewers", date: "2026-10-15", value: 0, evidence: "Viewers on October 15: 0", confidence: "certain" },
+      ],
+      notUsed: [{ item: "Viewers, last 30 days", reason: "A total for a whole period" }],
+    } });
+    const result = await extractReportValues({ bytes: PDF, fileName: "instagram.pdf", metrics: [...catalog, definition], today });
+
+    const call = mocks.generateText.mock.calls[0][0];
+    expect(call.instructions).toContain("Use only a number explicitly labelled Viewers or Unique Viewers for that day.");
+    expect(call.instructions).toContain("Never infer it from either metric, use viewer counts for individual posts, or use an undated or multi-day unique audience total.");
+    expect(result).toMatchObject({
+      status: "ok", method: "ai",
+      rows: [{ metricKey: "instagram.viewers", date: "2026-10-15", value: 0 }],
+      notUsed: [{ item: "Viewers, last 30 days", reason: "A total for a whole period" }],
+    });
+  });
+
   it("asks the agent only about a column it doesn't recognise, never sending the file, and shows its pick as a suggestion", async () => {
     const csv = "date,reach,story_replies\n2026-10-08,2219,4\n2026-10-09,1560,7\n";
     mocks.generateText.mockResolvedValue({ output: {

@@ -124,6 +124,7 @@ const PERSONAL_HEADERS = new Set([
   "telephone", "linkedin_url", "linkedin_profile", "profile_url", "profile_link", "address", "street_address",
 ]);
 const WINDOW_HEADERS = ["window", "period", "range", "timeframe", "time_period", "date_range"];
+const CONTENT_IDENTIFIER_HEADER = /^(?:(?:post|media|reel|story|content)_(?:id|url|permalink)|permalink)$/;
 const METRIC_NAME_HEADERS = ["metric", "metric_name", "measure", "kpi", "field", "stat", "statistic"];
 const VALUE_HEADERS = ["value", "count", "amount", "number", "total", "qty"];
 const CONTACT_TAPS = ["contact_taps", "contact_button_taps"];
@@ -135,6 +136,7 @@ const MAX_CATEGORIES = 12;
 /** Header names people and exports use, beyond each metric's key and label. */
 const EXTRA_ALIASES: Record<string, string[]> = {
   "instagram.reach": ["accounts_reached"],
+  "instagram.viewers": ["unique_viewers", "daily_viewers", "daily_unique_viewers"],
   "instagram.interactions": ["content_interactions", "total_interactions"],
   "instagram.profile_link_taps": ["link_taps", "external_link_taps", "website_taps", "link_clicks"],
   "instagram.posts_published": ["posts", "posts_and_reels"],
@@ -189,6 +191,7 @@ const PLATFORM_MEANINGS: Record<string, Record<string, Meaning>> = {
   },
   instagram: {
     impressions: { skip: "Instagram replaced impressions with views in 2025, and they're counted differently" },
+    unique_views: { skip: "Instagram Viewers requires the exact count of accounts that viewed content" },
   },
   youtube: {
     subscribers: { skip: "YouTube's daily \"Subscribers\" is that day's net change, not the total" },
@@ -500,6 +503,7 @@ export function readDailyTable(text: string, fileName: string, metrics: MetricDe
     })();
     const zoneIndex = names.findIndex((name) => TIME_ZONE_HEADER.test(name));
     const partIndex = names.findIndex((name) => PART_HEADERS.includes(name));
+    const contentIdentifiers = names.flatMap((name, index) => CONTENT_IDENTIFIER_HEADER.test(name) ? [index] : []);
     const long = roles.metricIndex >= 0 && roles.valueIndex >= 0;
     const ignored = new Set([roles.dateIndex, roles.windowIndex, entityIndex, zoneIndex, partIndex].filter((index) => index >= 0));
     names.forEach((name, index) => {
@@ -540,12 +544,30 @@ export function readDailyTable(text: string, fileName: string, metrics: MetricDe
         skipRows(`${sourceName(source)} rows`, UNTRACKED_REASONS[source] ?? `${sourceName(source)} isn't tracked on these charts`);
         continue;
       }
+      const window = row[roles.windowIndex]?.trim();
+      const viewerPeriod = window && !isBlank(window) && window !== date && !["day", "daily", "1_day"].includes(normalizeHeader(window));
+      const contentScopedViewers = contentIdentifiers.some((index) => !isBlank(row[index]));
+      const skipViewers = (source === "instagram" || source === null) && (viewerPeriod || contentScopedViewers);
       const cells = new Map<string, string>();
+      let skippedViewers = false;
+      const setCell = (key: string, name: string, value: string) => {
+        if (skipViewers && !isBlank(value) && (catalog.exact.get(name) === "instagram.viewers" || catalog.loose.get(name)?.includes("instagram.viewers"))) {
+          skippedViewers = true;
+          return;
+        }
+        cells.set(key, value);
+      };
       if (long) {
-        const metricName = row[roles.metricIndex]?.trim() ?? "";
-        if (metricName) cells.set(`${tables}:m:${normalizeHeader(metricName)}`, row[roles.valueIndex] ?? "");
+        const metricName = normalizeHeader(row[roles.metricIndex] ?? "");
+        if (metricName) setCell(`${tables}:m:${metricName}`, metricName, row[roles.valueIndex] ?? "");
       } else {
-        for (const column of columns) cells.set(column.key, row[Number(column.key.slice(column.key.indexOf(":c") + 2))] ?? "");
+        for (const column of columns) setCell(column.key, column.name, row[Number(column.key.slice(column.key.indexOf(":c") + 2))] ?? "");
+      }
+      if (skippedViewers) {
+        notUsed.push(viewerPeriod
+          ? { item: `Instagram Viewers on ${date}`, reason: "A unique count for a whole period can't be split into days" }
+          : { item: `Instagram Viewers on ${date}`, reason: "Viewers for an individual post can't be used as the account's daily count" });
+        if ([...cells.values()].every(isBlank)) continue;
       }
       const part = partIndex >= 0 ? row[partIndex]?.trim() || null : null;
       const record: RowRecord = {
@@ -782,6 +804,7 @@ function readGroup(context: GroupContext) {
       continue;
     }
     const candidates = [...catalog.byKey.values()]
+      .filter((metric) => metric.key !== "instagram.viewers")
       .filter((metric) => source === null ? true : metric.source === source || !PLATFORMS.has(metric.source))
       .map((metric) => metric.key);
     const days = settle(column, `"${column.header}"`, daily(column, false));
@@ -886,6 +909,7 @@ export function countLog(log: TableLog, rules: CountRule[], metrics: MetricDefin
     const metric = byKey.get(rule.metricKey);
     const refuse = (reason: string) => refused.push({ item: metric ? `${metric.label} from the ${log.label} list` : rule.metricKey, reason });
     if (!metric || metric.aggregation !== "sum") { refuse("Not a daily number a list can be counted into"); continue; }
+    if (metric.key === "instagram.viewers") { refuse("Viewers requires an exact daily count of unique accounts"); continue; }
     if (PLATFORMS.has(metric.source) && metric.source !== log.source) { refuse(log.source ? `A ${sourceName(metric.source)} number from ${log.label} rows` : "The list doesn't say which platform it's for"); continue; }
     if (used.has(rule.metricKey)) { refuse("Counted twice"); continue; }
     const filter = rule.columnId === null ? null : columns.get(rule.columnId);

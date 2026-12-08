@@ -261,6 +261,9 @@ export function MetricTrends({ catalog, refreshToken, sampleMode = false, openLo
     </section>
 
     {view.id === "dripify" ? <DripifyNote catalog={catalog} onNavigate={onNavigate} /> : null}
+    {picks.includes("instagram.viewers") ? <p className="admin-trend-note">
+      Instagram viewer totals sum the daily counts. An account can count on multiple days.
+    </p> : null}
     {view.id === "outreach" ? <p className="admin-trend-note">
       Dripify, Reddit DMs and cold calls added up. A cold call counts as a reply only when the answer is positive. Pick a channel above to see one on its own.
     </p> : null}

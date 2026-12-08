@@ -40,9 +40,9 @@ const DECIDED_BY: Record<string, string> = {
 export const MUSE_PROMPT = `Pull my Instagram numbers for @ajani_automation as a day-by-day table I can download as a CSV file named instagram-daily.csv. Cover the last 30 days, ending yesterday.
 
 1. One row per day, oldest first, with exactly these columns:
-date (YYYY-MM-DD), day_timezone, followers (total at the end of that day), reach (accounts reached that day), views, interactions (total content interactions), likes, comments, shares, saves, profile_visits, link_taps (taps on links in my profile), contact_taps (taps on call, email, text and address buttons), posts_published (posts and reels published that day)
+date (YYYY-MM-DD), day_timezone, followers (total at the end of that day), reach (accounts reached that day), views (total views that day), viewers (Instagram's separately reported daily Viewers count), interactions (total content interactions), likes, comments, shares, saves, profile_visits, link_taps (taps on links in my profile), contact_taps (taps on call, email, text and address buttons), posts_published (posts and reels published that day)
 
-2. Exact numbers from Instagram only. Where Instagram only gives a total for a period, ask it for each day as its own one-day period. If a number isn't available for a day, leave that cell blank. Don't estimate, don't read numbers off a chart, and don't split a weekly or monthly total into days.
+2. Exact numbers from Instagram only. Where Instagram only gives a total for a period, ask it for each day as its own one-day period. Copy Reach, Views, and Viewers from their corresponding Instagram metrics. If a number isn't available for a day, leave that cell blank. Don't estimate, don't read numbers off a chart, and don't split a weekly or monthly total into days.
 
 3. Fill day_timezone with the reporting time zone for each row, using a name such as America/Chicago or UTC.
 
