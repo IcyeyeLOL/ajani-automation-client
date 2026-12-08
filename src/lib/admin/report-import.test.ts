@@ -281,6 +281,48 @@ describe("reading a file", () => {
     expect(result.note).toMatch(/^Read 360 numbers straight from the spreadsheet: Instagram 300 across 30 days and LinkedIn 60 across 30 days\./);
   });
 
+  it("reports blank Instagram reach and follower columns in a mixed export", async () => {
+    const csv = [
+      "platform,date,followers,reach,views,likes,new_followers",
+      "instagram,2026-10-14,,,44,6,",
+      "linkedin,2026-10-14,245,,,,4",
+      "instagram,2026-10-15,,,51,7,",
+      "linkedin,2026-10-15,250,,,,5",
+    ].join("\n");
+    const result = await extractReportValues({ bytes: encode(csv), fileName: "social-analytics.csv", metrics: sample, today });
+
+    expect(mocks.generateText).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ status: "ok", method: "table", agent: "not_needed", questions: [] });
+    if (result.status !== "ok") throw new Error("expected ok");
+    expect(result.groups.find((group) => group.source === "instagram")?.blank).toEqual(["Instagram followers", "Instagram reach"]);
+    expect(result.rows.map((row) => [row.metricKey, row.date, row.value])).toEqual([
+      ["instagram.likes", "2026-10-14", 6], ["instagram.likes", "2026-10-15", 7],
+      ["instagram.views", "2026-10-14", 44], ["instagram.views", "2026-10-15", 51],
+      ["linkedin.followers", "2026-10-14", 245], ["linkedin.followers", "2026-10-15", 250],
+    ]);
+  });
+
+  it("imports a dated Instagram follower snapshot and exact daily reach including zero", async () => {
+    const csv = [
+      "platform,date,followers,reach,new_followers",
+      "instagram,2026-10-15,,32,",
+      "instagram,2026-10-16,,0,",
+      "linkedin,2026-10-16,252,,2",
+      "instagram,2026-10-17,84,,",
+      "linkedin,2026-10-17,255,,3",
+    ].join("\n");
+    const result = await extractReportValues({ bytes: encode(csv), fileName: "social-analytics-update.csv", metrics: sample, today });
+
+    expect(mocks.generateText).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ status: "ok", method: "table", agent: "not_needed", questions: [] });
+    if (result.status !== "ok") throw new Error("expected ok");
+    expect(result.rows.map((row) => [row.metricKey, row.date, row.value])).toEqual([
+      ["instagram.followers", "2026-10-17", 84],
+      ["instagram.reach", "2026-10-15", 32], ["instagram.reach", "2026-10-16", 0],
+      ["linkedin.followers", "2026-10-16", 252], ["linkedin.followers", "2026-10-17", 255],
+    ]);
+  });
+
   it("asks the agent only about a column it doesn't recognise, never sending the file, and shows its pick as a suggestion", async () => {
     const csv = "date,reach,story_replies\n2026-10-08,2219,4\n2026-10-09,1560,7\n";
     mocks.generateText.mockResolvedValue({ output: {

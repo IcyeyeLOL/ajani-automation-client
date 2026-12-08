@@ -40,13 +40,13 @@ const DECIDED_BY: Record<string, string> = {
 export const MUSE_PROMPT = `Pull my Instagram numbers for @ajani_automation as a day-by-day table I can download as a CSV file named instagram-daily.csv. Cover the last 30 days, ending yesterday.
 
 1. One row per day, oldest first, with exactly these columns:
-date (YYYY-MM-DD), followers (total at the end of that day), reach (accounts reached that day), views, interactions (total content interactions), likes, comments, shares, saves, profile_visits, link_taps (taps on links in my profile), contact_taps (taps on call, email, text and address buttons), posts_published (posts and reels published that day)
+date (YYYY-MM-DD), day_timezone, followers (total at the end of that day), reach (accounts reached that day), views, interactions (total content interactions), likes, comments, shares, saves, profile_visits, link_taps (taps on links in my profile), contact_taps (taps on call, email, text and address buttons), posts_published (posts and reels published that day)
 
 2. Exact numbers from Instagram only. Where Instagram only gives a total for a period, ask it for each day as its own one-day period. If a number isn't available for a day, leave that cell blank. Don't estimate, don't read numbers off a chart, and don't split a weekly or monthly total into days.
 
-3. Tell me which time zone the days use.
+3. Fill day_timezone with the reporting time zone for each row, using a name such as America/Chicago or UTC.
 
-4. Below the table, give today's follower count and the date and time you read it.
+4. If Instagram gives you a verified total follower count today, append one row in the same CSV. Fill date with today's date in Instagram's reporting time zone, fill day_timezone and followers, and leave every other metric cell blank.
 
 5. Put any 7-day, 30-day or 90-day totals in a separate file, not in the daily table.
 
@@ -94,7 +94,6 @@ function warningsFor(merged: MergedReports, removals: RemovalProposal[], planned
     ...removals.map((proposal) => `Saved ${proposal.label} match ${proposal.copies.label} in this import, so they are probably ${proposal.copies.label} saved on the wrong platform. The review offers to remove them.`),
     ...(planned.some((row) => row.flags.length) ? ["Some numbers look wrong next to the saved ones and wait for the owner's check."] : []),
     ...(merged.questions.length ? ["Some columns wait for the owner to say what they are, so they aren't in these facts."] : []),
-    ...merged.groups.flatMap((group) => group.source && group.blank.length ? [`${group.label}'s rows leave ${group.blank.join(", ")} blank, so those charts get nothing from this import.`] : []),
   ].slice(0, 8);
 }
 
@@ -136,6 +135,7 @@ export function ReportImport({ sampleMode }: { sampleMode: boolean }) {
   const [copied, setCopied] = useState(false);
   const [state, action, saving] = useActionState(saveReportValues, initialAdminActionState);
   const [savedToken, setSavedToken] = useState(state.entityId);
+  const [submittedReview, setSubmittedReview] = useState<{ previousSaveId: string | undefined; missingMetrics: string[] } | null>(null);
   const readCount = useRef(0);
   const reading = progress !== null;
 
@@ -157,8 +157,12 @@ export function ReportImport({ sampleMode }: { sampleMode: boolean }) {
     const planned = flagRows(rows, comparison.saved, removalKeys(kept));
     const keep = (row: PlannedRow) => row.change !== "same" && (choices.get(rowKey(row)) ?? !row.flags.length);
     const toSave = planned.filter(keep);
+    const supplied = new Set(rows.map((row) => `${row.metricKey.split(".")[0]}|${row.label}`));
+    const missingMetrics = [...new Set(merged.groups.flatMap((group) => group.source
+      ? group.blank.filter((label) => !supplied.has(`${group.source}|${label}`))
+      : []))];
     return {
-      answered, removals, kept, planned, keep, toSave,
+      answered, removals, kept, planned, keep, toSave, missingMetrics,
       changing: planned.filter((row) => row.change !== "same"),
       flagged: planned.filter((row) => row.change !== "same" && row.flags.length),
       same: planned.filter((row) => row.change === "same").length,
@@ -171,6 +175,7 @@ export function ReportImport({ sampleMode }: { sampleMode: boolean }) {
 
   function pick(list: FileList | null) {
     const picked = Array.from(list ?? []);
+    setSubmittedReview(null);
     setReadError("");
     setProblems([]);
     if (picked.length > REPORT_MAX_FILES) {
@@ -277,6 +282,8 @@ export function ReportImport({ sampleMode }: { sampleMode: boolean }) {
   const replaced = toSave.filter((row) => row.change === "replaces").length;
   const days = new Set(toSave.map((row) => row.date)).size;
   const notes = merged ? [...(review?.answered.dropped ?? []), ...merged.dropped, ...merged.notUsed] : [];
+  const receipt = submittedReview && state.status === "success" && state.entityId !== submittedReview.previousSaveId ? submittedReview : null;
+  const missingMetrics = review?.missingMetrics ?? receipt?.missingMetrics ?? [];
 
   return <section aria-label="Import numbers from files" className="admin-report-import">
     <p className="admin-report-intro">Muse reports, exports from Instagram, YouTube, LinkedIn or Reddit, cold-call logs, screenshots, and sales or revenue sheets. A file can mix platforms: each row&apos;s numbers stay on that row&apos;s platform. Spreadsheets are read cell by cell; the AI agent only helps with what code can&apos;t place. You check every number before it&apos;s saved.</p>
@@ -295,6 +302,12 @@ export function ReportImport({ sampleMode }: { sampleMode: boolean }) {
     {reading ? <p className="admin-form-message" role="status">{files.length > 1 ? `Spreadsheets take a second; anything the AI agent reads takes up to a minute. ${READS_AT_ONCE} files are read at once.` : "Spreadsheets take a second; anything the AI agent reads takes up to a minute."}</p> : null}
     {readError ? <p className="admin-form-message error" role="alert">{readError}</p> : null}
     {problems.length ? <ul aria-label="Files that were not read" className="admin-report-problems" role="alert">{problems.map((problem, index) => <li key={`${index}:${problem.file}`}><b>{problem.file}</b><span>{problem.message}</span></li>)}</ul> : null}
+    <div role="status">
+      {receipt ? <p className="admin-form-message success">{state.message}</p> : null}
+      {missingMetrics.length ? <ul aria-label="Columns with no usable daily values" className="admin-report-cautions">
+        <li><b>Columns with no usable daily values</b> · {missingMetrics.join(", ")}. Upload a CSV with verified daily values for these metrics.</li>
+      </ul> : null}
+    </div>
 
     {merged && review ? <div className="admin-report-review">
       {merged.notes.length ? <ul aria-label="What the reader found" className="admin-report-voice">{merged.notes.map((note, index) => <li key={`${index}:${note.file}`}>
@@ -374,7 +387,7 @@ export function ReportImport({ sampleMode }: { sampleMode: boolean }) {
         <ul className="admin-report-notes">{notes.map((note, index) => <li key={`${index}:${note.item}`}><b>{note.item}</b><span>{multi && note.file ? `${note.file}: ` : ""}{note.reason}</span></li>)}</ul>
       </details> : null}
 
-      {toSave.length || removing.length ? <form action={action} className="admin-form-footer admin-trend-log-foot">
+      {toSave.length || removing.length ? <form action={action} className="admin-form-footer admin-trend-log-foot" onSubmit={() => setSubmittedReview({ previousSaveId: state.entityId, missingMetrics: review.missingMetrics })}>
         <input name="rows" type="hidden" value={JSON.stringify(toSave.map(({ metricKey, date, value }) => ({ metricKey, date, value })))} />
         <input name="confirmed" type="hidden" value={JSON.stringify(toSave.filter((row) => row.flags.length).map(rowKey))} />
         <input name="removals" type="hidden" value={JSON.stringify(removing)} />
@@ -386,7 +399,6 @@ export function ReportImport({ sampleMode }: { sampleMode: boolean }) {
         <button disabled={sampleMode || saving} type="submit">{saving ? "Saving…" : saveLabel(toSave.length, days, removing.length)}<b aria-hidden="true">→</b></button>
       </form> : null}
     </div> : null}
-    {state.status === "success" ? <p className="admin-form-message success" role="status">{state.message}</p> : null}
 
     <details className="admin-trend-recent admin-report-prompt">
       <summary>What to ask Muse</summary>
@@ -419,14 +431,12 @@ function Findings({ conclusion, digests, groups, multi }: { conclusion: Conclusi
       const about = named.filter((group) => group.source === source);
       const label = digest?.label ?? about[0]?.label ?? source;
       const zones = [...new Set(about.flatMap((group) => group.timeZone ? [group.timeZone] : []))];
-      const blank = [...new Set(about.flatMap((group) => group.blank))];
       return <article key={source}>
         <h4>{label}{digest ? <small>{span([digest.from, digest.to].filter((date, index, all) => all.indexOf(date) === index))}</small> : null}</h4>
         {digest ? <ul>{digest.sentences.map((sentence) => <li key={sentence}>{sentence}</li>)}</ul> : <p>Nothing to save for {label} yet.</p>}
         {about.length ? <p className="source-meta">{[
           ...new Set(about.flatMap((group) => group.decidedBy && DECIDED_BY[group.decidedBy] ? [DECIDED_BY[group.decidedBy]] : [])),
           ...(zones.length ? [`days in ${zones.join(", ")}`] : []),
-          ...(blank.length ? [`left blank: ${blank.join(", ")}`] : []),
         ].join(" · ")}</p> : null}
         {about.flatMap((group) => group.checks).map((check) => <p className={check.ok ? "check ok" : "check"} key={check.text}><b aria-hidden="true">{check.ok ? "✓" : "!"}</b>{check.text}</p>)}
       </article>;
