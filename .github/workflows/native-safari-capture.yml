@@ -1,4 +1,4 @@
-name: Native iPhone Safari 26.2 screenshots
+name: Native iPhone Safari 26.5 overlapping boot
 
 on:
   push:
@@ -10,145 +10,115 @@ permissions:
 
 jobs:
   safari:
-    runs-on: macos-15
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: before
-            ref: 386a761ba8905e2aef5894aaa323ba5fc6167075
-          - label: after
-            ref: b4467b2cb38878c620c7b32ac8a17c001c37095e
+    runs-on: macos-26-intel
+    timeout-minutes: 22
     env:
       VERCEL_ENV: preview
       NEXT_TELEMETRY_DISABLED: '1'
       AGENT_DEVICE_SESSION: safari-evidence
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ matrix.ref }}
+          ref: b4467b2cb38878c620c7b32ac8a17c001c37095e
           persist-credentials: false
+      - name: Start the precreated iPhone 17 Pro in the background
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          xcodebuild -version
+          runtime='com.apple.CoreSimulator.SimRuntime.iOS-26-5'
+          udid=$(xcrun simctl list devices available -j | jq -er --arg runtime "$runtime" '[.devices[$runtime][] | select(.name == "iPhone 17 Pro" and .isAvailable)][0].udid')
+          echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
+          echo "Starting precreated iPhone 17 Pro $udid on iOS 26.5"
+          nohup xcrun simctl boot "$udid" >"$RUNNER_TEMP/simulator-boot.log" 2>&1 </dev/null &
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
-      - name: Install application and simulator tooling
-        run: |
-          npm ci --no-audit --no-fund
-          npm install --global --no-audit --no-fund agent-device@0.21.47
-      - name: Build and start application
+      - name: Build and start Ajani Flow while iOS starts
         run: |
           set -euo pipefail
+          npm ci --no-audit --no-fund
           npm run build
-          mkdir -p evidence
           nohup ./node_modules/.bin/next start --hostname 127.0.0.1 --port 3000 >"$RUNNER_TEMP/ajani-next.log" 2>&1 </dev/null &
           curl --retry 15 --retry-connrefused --retry-delay 1 --max-time 6 -fsS http://127.0.0.1:3000/ -o "$RUNNER_TEMP/ajani-page.html"
           grep -q 'Open navigation menu' "$RUNNER_TEMP/ajani-page.html"
-      - name: Boot iPhone 17 Pro on iOS 26.2
-        timeout-minutes: 5
+      - name: Wait for a valid iPhone simulator frame
+        timeout-minutes: 9
         run: |
           set -euo pipefail
-          sudo xcode-select --switch /Applications/Xcode_26.2.app/Contents/Developer
-          xcodebuild -version
-          xcrun simctl list runtimes
-          runtime='com.apple.CoreSimulator.SimRuntime.iOS-26-2'
-          udid=$(xcrun simctl list devices available -j | jq -er --arg runtime "$runtime" '[.devices[$runtime][] | select(.name == "iPhone 17 Pro" and .isAvailable)][0].udid')
-          echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
-          echo "Booting precreated simulator $udid"
-          python3 - "$udid" <<'PY'
+          trap 'cat "$RUNNER_TEMP/simulator-boot.log" 2>/dev/null || true' ERR
+          python3 -u - "$SIMULATOR_UDID" <<'PY'
           import json
-          from subprocess import DEVNULL, PIPE, TimeoutExpired, run
+          import subprocess
           import sys
           import time
 
           udid = sys.argv[1]
-          deadline = time.monotonic() + 225
-
-          def simctl(*args):
-              return run(["xcrun", "simctl", *args], stdout=PIPE, stderr=DEVNULL,
-                         text=True, timeout=15, check=False)
-
-          try:
-              simctl("boot", udid)
-          except TimeoutExpired:
-              print("Boot request still pending; waiting for the device")
+          deadline = time.monotonic() + 480
+          last_error = 'Simulator not yet loaded'
           while time.monotonic() < deadline:
               try:
-                  devices = json.loads(simctl("list", "devices", "available", "-j").stdout)["devices"]
-                  state = next((device["state"] for group in devices.values() for device in group
-                                if device["udid"] == udid), None)
-                  if state == "Booted" and simctl("io", udid, "screenshot", "evidence/00-simulator-ready.png").returncode == 0:
-                      print("Simulator booted and its display produced a screenshot")
-                      break
-              except (TimeoutExpired, KeyError, json.JSONDecodeError):
-                  pass
-              time.sleep(3)
+                  devices = subprocess.run(
+                      ['xcrun', 'simctl', 'list', 'devices', 'available', '-j'],
+                      capture_output=True, text=True, timeout=15, check=True,
+                  )
+                  state = next((entry['state'] for group in json.loads(devices.stdout)['devices'].values()
+                                for entry in group if entry['udid'] == udid), 'Missing')
+                  last_error = f'Simulator state: {state}'
+                  if state == 'Booted':
+                      shot = subprocess.run(
+                          ['xcrun', 'simctl', 'io', udid, 'screenshot', 'evidence/00-simulator-ready.png'],
+                          capture_output=True, text=True, timeout=20, check=False,
+                      )
+                      if shot.returncode == 0:
+                          print('The iPhone simulator produced a display frame')
+                          break
+                      last_error = shot.stderr.strip()
+              except (subprocess.SubprocessError, KeyError, json.JSONDecodeError) as error:
+                  last_error = str(error)
+              time.sleep(5)
           else:
-              sys.exit("Simulator did not produce a screenshot within 225 seconds")
+              sys.exit(f'No simulator display frame within eight minutes. {last_error}')
           PY
-          python3 - "$udid" <<'PY'
-          import subprocess
-          import sys
-
-          udid = sys.argv[1]
-          for args in (
-              ("ui", udid, "appearance", "light"),
-              ("status_bar", udid, "override", "--time", "09:41", "--dataNetwork", "wifi",
-               "--wifiMode", "active", "--wifiBars", "3", "--cellularMode", "active",
-               "--cellularBars", "4", "--batteryState", "discharging", "--batteryLevel", "100"),
-          ):
-              try:
-                  subprocess.run(["xcrun", "simctl", *args], timeout=12, check=True)
-              except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-                  print(f"Optional simulator {args[0]} override was unavailable")
-          PY
-      - name: Open Ajani Flow in Mobile Safari
-        id: open_safari
-        timeout-minutes: 2
-        run: |
-          set -euo pipefail
-          trap 'xcrun simctl io "$SIMULATOR_UDID" screenshot evidence/01-open-error.png || true' ERR
-          xcrun simctl openurl "$SIMULATOR_UDID" 'http://127.0.0.1:3000/'
-          sleep 5
-          xcrun simctl io "$SIMULATOR_UDID" screenshot --mask=black evidence/01-open-page.png
-          for fragment in client-work process faq; do
-            xcrun simctl openurl "$SIMULATOR_UDID" "http://127.0.0.1:3000/#$fragment"
-            sleep 2
-            xcrun simctl io "$SIMULATOR_UDID" screenshot --mask=black "evidence/anchor-$fragment.png"
-          done
-          xcrun simctl openurl "$SIMULATOR_UDID" 'http://127.0.0.1:3000/'
-      - name: Capture Safari after native swipes or fragment fallback
-        if: ${{ !cancelled() && steps.open_safari.outcome != 'skipped' }}
+      - name: Capture Mobile Safari before optional native swipes
+        id: safari_open
         timeout-minutes: 3
         run: |
           set -euo pipefail
           udid="$SIMULATOR_UDID"
-          capture_fallback() {
-            echo "::warning::Native swipe tooling failed; capturing native Safari at fragment positions"
-            for fragment in client-work process faq; do
-              if xcrun simctl openurl "$udid" "http://127.0.0.1:3000/#$fragment"; then
-                sleep 2
-                xcrun simctl io "$udid" screenshot --mask=black "evidence/fallback-$fragment.png" || true
-              fi
-            done
-            exit 1
-          }
-          agent-device open com.apple.mobilesafari --platform ios --udid "$udid" --no-post-gesture-stabilization --timeout 45000 || capture_fallback
-          if ! agent-device wait text 'Discuss a workflow' 7000; then
-            agent-device press 'label="Continue"' --timeout 4000 || true
-            xcrun simctl openurl "$udid" 'http://127.0.0.1:3000/'
-            agent-device wait text 'Discuss a workflow' 8000 || capture_fallback
-          fi
-          xcrun simctl io "$udid" screenshot --mask=black evidence/02-page-top.png
+          trap 'xcrun simctl io "$udid" screenshot evidence/open-error.png || true' ERR
+          address='http://127.0.0.1:3000/'
+          xcrun simctl openurl "$udid" "$address"
+          sleep 7
+          xcrun simctl io "$udid" screenshot --mask=black evidence/01-first-view.png
+          index=2
+          for fragment in client-work process faq; do
+            xcrun simctl openurl "$udid" "$address#$fragment"
+            sleep 5
+            xcrun simctl io "$udid" screenshot --mask=black "evidence/0$index-fragment-$fragment.png"
+            index=$((index + 1))
+          done
+      - name: Capture Mobile Safari after native swipes
+        timeout-minutes: 3
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          udid="$SIMULATOR_UDID"
+          npm install --global --no-audit --no-fund agent-device@0.21.47
+          agent-device open com.apple.mobilesafari --platform ios --udid "$udid" --no-post-gesture-stabilization --timeout 45000
+          xcrun simctl openurl "$udid" 'http://127.0.0.1:3000/'
+          agent-device wait text 'Discuss a workflow' 15000
           for position in 385 310 265; do
-            agent-device swipe 210 690 210 "$position" --no-post-gesture-stabilization --timeout 15000 || capture_fallback
+            agent-device swipe 210 690 210 "$position" --no-post-gesture-stabilization --timeout 15000
             sleep 2
             xcrun simctl io "$udid" screenshot --mask=black "evidence/swipe-$position.png"
           done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: native-safari-26.2-${{ matrix.label }}
+          name: native-safari-26.5-overlap-after
           path: evidence/*.png
           retention-days: 7
