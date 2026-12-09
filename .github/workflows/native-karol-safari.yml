@@ -1,0 +1,143 @@
+name: Verify Karol video in iPhone Safari
+
+on:
+  push:
+    branches: [codex/mobile-safari-evidence]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  safari:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, macos-26-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 32
+    env:
+      LIVE_URL: https://ajaniflow.com
+    steps:
+      - name: Start the iPhone simulator
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/karol-evidence"
+          if [[ -d /Applications/Xcode_26.5.app ]]; then
+            echo 'DEVELOPER_DIR=/Applications/Xcode_26.5.app/Contents/Developer' >> "$GITHUB_ENV"
+            export DEVELOPER_DIR=/Applications/Xcode_26.5.app/Contents/Developer
+          fi
+          xcodebuild -version
+          udid=$(xcrun simctl list devices available -j | jq -er '.devices | to_entries | map(select(.key | contains("iOS-26"))) | sort_by(.key | split("-") | .[-1] | tonumber) | reverse | map(.value[] | select(.isAvailable and .name == "iPhone 17 Pro")) | first.udid')
+          echo "UDID=$udid" >> "$GITHUB_ENV"
+          nohup xcrun simctl bootstatus "$udid" -b > "$RUNNER_TEMP/karol-evidence/boot.log" 2>&1 < /dev/null &
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/native-karol
+          sparse-checkout-cone-mode: false
+      - name: Block YouTube on the isolated runner
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          domains=(www.youtube.com youtube.com m.youtube.com www.youtube-nocookie.com youtube-nocookie.com youtu.be i.ytimg.com s.ytimg.com ytimg.com youtubei.googleapis.com googlevideo.com redirector.googlevideo.com)
+          for host in "${domains[@]}"; do
+            printf '127.0.0.1 %s\n::1 %s\n' "$host" "$host"
+          done | sudo tee -a /etc/hosts > /dev/null
+          sudo dscacheutil -flushcache
+          sudo killall -HUP mDNSResponder
+          dscacheutil -q host -a name www.youtube.com | tee "$RUNNER_TEMP/karol-evidence/youtube-resolution.txt"
+          grep -q 127.0.0.1 "$RUNNER_TEMP/karol-evidence/youtube-resolution.txt"
+          if curl --noproxy '*' --connect-timeout 3 --max-time 5 -fsS https://www.youtube.com/ > /dev/null; then
+            echo 'Blocking YouTube failed' >&2
+            exit 1
+          fi
+      - name: Build the native Safari UI test while iOS starts
+        working-directory: .github/native-karol
+        timeout-minutes: 9
+        run: |
+          set -euo pipefail
+          command -v xcodegen > /dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          xcodegen generate
+          xcodebuild build-for-testing -project SafariCapture.xcodeproj -scheme SafariCapture \
+            -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$RUNNER_TEMP/karol-build" \
+            CODE_SIGNING_ALLOWED=NO -quiet
+      - name: Wait for the live video and the iPhone display
+        timeout-minutes: 17
+        run: |
+          set -euo pipefail
+          media="$LIVE_URL/videos/testimonials/karol-granker"
+          for attempt in {1..45}; do
+            code=$(curl -LsS --max-time 6 -w '%{http_code}' -r 0-95 -o /dev/null "$media.mp4" || true)
+            if [[ "$code" == 206 ]] && curl -fsS --max-time 6 "$media.vtt" | grep -q 'WEBVTT'; then
+              echo 'Live byte-range playback and captions available'
+              break
+            fi
+            if [[ "$attempt" == 45 ]]; then echo "Live video did not become available ($code)"; exit 1; fi
+            sleep 5
+          done
+          python3 -u - "$UDID" "$RUNNER_TEMP/karol-evidence" <<'PY'
+          import pathlib
+          import subprocess
+          import sys
+          import time
+
+          device, evidence = sys.argv[1:]
+          def cmd(*args, seconds=30):
+              try:
+                  result = subprocess.run(["xcrun", "simctl", *args], timeout=seconds, capture_output=True, text=True)
+                  if result.returncode:
+                      print(result.stderr.strip())
+                  return result.returncode == 0
+              except subprocess.TimeoutExpired:
+                  return False
+
+          deadline = time.monotonic() + 685
+          while time.monotonic() < deadline:
+              if cmd("io", device, "screenshot", "-t", "png", str(pathlib.Path(evidence) / "00-booted.png")):
+                  break
+              time.sleep(8)
+          else:
+              sys.exit("The iPhone simulator did not produce a display frame")
+          def show(url):
+              for _ in range(8):
+                  if cmd("openurl", device, url, seconds=40):
+                      return
+                  time.sleep(6)
+              sys.exit("Could not open " + url + " in Mobile Safari")
+
+          show("https://www.youtube.com/")
+          time.sleep(9)
+          cmd("io", device, "screenshot", str(pathlib.Path(evidence) / "01-youtube-blocked.png"))
+          show("https://ajaniflow.com/#client-work")
+          time.sleep(6)
+          cmd("io", device, "screenshot", str(pathlib.Path(evidence) / "02-live-client-work.png"))
+          PY
+      - name: Play, seek, and enable English captions in Mobile Safari
+        if: ${{ !cancelled() }}
+        working-directory: .github/native-karol
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          xcodebuild test-without-building -project SafariCapture.xcodeproj -scheme SafariCapture \
+            -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO \
+            -derivedDataPath "$RUNNER_TEMP/karol-build" -resultBundlePath "$RUNNER_TEMP/karol-evidence/Karol.xcresult" \
+            -only-testing:SafariCaptureTests/SafariCaptureTests/testKarolClientVideo -quiet 2>&1 | tee "$RUNNER_TEMP/karol-evidence/xctest.log"
+      - name: Export native screen attachments
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/karol-evidence/Karol.xcresult" \
+            --output-path "$RUNNER_TEMP/karol-evidence/screens"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-safari-karol-${{ matrix.runner }}
+          path: |
+            ${{ runner.temp }}/karol-evidence/*.png
+            ${{ runner.temp }}/karol-evidence/*.txt
+            ${{ runner.temp }}/karol-evidence/*.log
+            ${{ runner.temp }}/karol-evidence/screens/
+          retention-days: 7
