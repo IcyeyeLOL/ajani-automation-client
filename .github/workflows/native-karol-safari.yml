@@ -1,4 +1,4 @@
-name: Verify Karol video in iPhone Safari
+name: Verify Karol in native Safari via Web Inspector
 
 on:
   push:
@@ -10,12 +10,8 @@ permissions:
 
 jobs:
   safari:
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [macos-26, macos-26-intel]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 32
+    runs-on: macos-26-intel
+    timeout-minutes: 29
     env:
       LIVE_URL: https://ajaniflow.com
     steps:
@@ -53,16 +49,16 @@ jobs:
             echo 'Blocking YouTube failed' >&2
             exit 1
           fi
-      - name: Build the native Safari UI test while iOS starts
-        working-directory: .github/native-karol
-        timeout-minutes: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install the Safari Web Inspector client while iOS starts
+        timeout-minutes: 5
         run: |
           set -euo pipefail
-          command -v xcodegen > /dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
-          xcodegen generate
-          xcodebuild build-for-testing -project SafariCapture.xcodeproj -scheme SafariCapture \
-            -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$RUNNER_TEMP/karol-build" \
-            CODE_SIGNING_ALLOWED=NO -quiet
+          client="$RUNNER_TEMP/karol-inspector"
+          npm install --prefix "$client" --no-audit --no-fund --save-exact appium-ios-simulator@11.3.2 appium-remote-debugger@19.1.41
+          cp .github/native-karol/inspect-karol-safari.mjs "$client/"
       - name: Wait for the live video and the iPhone display
         timeout-minutes: 17
         run: |
@@ -114,30 +110,26 @@ jobs:
           time.sleep(6)
           cmd("io", device, "screenshot", str(pathlib.Path(evidence) / "02-live-client-work.png"))
           PY
-      - name: Play, seek, and enable English captions in Mobile Safari
-        if: ${{ !cancelled() }}
-        working-directory: .github/native-karol
-        timeout-minutes: 8
+      - name: Capture blocked YouTube and the live homepage first
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-safari-karol-block-proof
+          path: |
+            ${{ runner.temp }}/karol-evidence/0[012]-*.png
+            ${{ runner.temp }}/karol-evidence/youtube-resolution.txt
+          retention-days: 7
+      - name: Play, seek, and check English captions in the live Mobile Safari tab
+        timeout-minutes: 7
         run: |
           set -euo pipefail
-          xcodebuild test-without-building -project SafariCapture.xcodeproj -scheme SafariCapture \
-            -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO \
-            -derivedDataPath "$RUNNER_TEMP/karol-build" -resultBundlePath "$RUNNER_TEMP/karol-evidence/Karol.xcresult" \
-            -only-testing:SafariCaptureTests/SafariCaptureTests/testKarolClientVideo -quiet 2>&1 | tee "$RUNNER_TEMP/karol-evidence/xctest.log"
-      - name: Export native screen attachments
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 2
-        run: |
-          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/karol-evidence/Karol.xcresult" \
-            --output-path "$RUNNER_TEMP/karol-evidence/screens"
+          node "$RUNNER_TEMP/karol-inspector/inspect-karol-safari.mjs" 2>&1 | tee "$RUNNER_TEMP/karol-evidence/web-inspector.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: native-safari-karol-${{ matrix.runner }}
+          name: native-safari-karol-web-inspector
           path: |
             ${{ runner.temp }}/karol-evidence/*.png
             ${{ runner.temp }}/karol-evidence/*.txt
             ${{ runner.temp }}/karol-evidence/*.log
-            ${{ runner.temp }}/karol-evidence/screens/
           retention-days: 7
