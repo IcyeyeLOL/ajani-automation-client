@@ -1,4 +1,4 @@
-name: Native iPhone Safari 26.5 overlapping boot
+name: Native iPhone Safari 26.2 browser launch retry
 
 on:
   push:
@@ -10,13 +10,13 @@ permissions:
 
 jobs:
   safari:
-    runs-on: macos-26-intel
+    runs-on: macos-15
     timeout-minutes: 22
     env:
       VERCEL_ENV: preview
       NEXT_TELEMETRY_DISABLED: '1'
       AGENT_DEVICE_SESSION: safari-evidence
-      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,11 +28,11 @@ jobs:
           set -euo pipefail
           mkdir -p evidence
           xcodebuild -version
-          runtime='com.apple.CoreSimulator.SimRuntime.iOS-26-5'
+          runtime='com.apple.CoreSimulator.SimRuntime.iOS-26-2'
           udid=$(xcrun simctl list devices available -j | jq -er --arg runtime "$runtime" '[.devices[$runtime][] | select(.name == "iPhone 17 Pro" and .isAvailable)][0].udid')
           echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
-          echo "Starting precreated iPhone 17 Pro $udid on iOS 26.5"
-          nohup xcrun simctl boot "$udid" >"$RUNNER_TEMP/simulator-boot.log" 2>&1 </dev/null &
+          echo "Starting precreated iPhone 17 Pro $udid on iOS 26.2"
+          nohup xcrun simctl bootstatus "$udid" -b >"$RUNNER_TEMP/simulator-boot.log" 2>&1 </dev/null &
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -83,42 +83,34 @@ jobs:
           else:
               sys.exit(f'No simulator display frame within eight minutes. {last_error}')
           PY
-      - name: Capture Mobile Safari before optional native swipes
-        id: safari_open
-        timeout-minutes: 3
+      - name: Launch Safari and capture multiple scroll positions
+        timeout-minutes: 6
         run: |
           set -euo pipefail
           udid="$SIMULATOR_UDID"
-          trap 'xcrun simctl io "$udid" screenshot evidence/open-error.png || true' ERR
           address='http://127.0.0.1:3000/'
-          xcrun simctl openurl "$udid" "$address"
-          sleep 7
-          xcrun simctl io "$udid" screenshot --mask=black evidence/01-first-view.png
-          index=2
+          trap 'tail -n 25 "$RUNNER_TEMP/simulator-boot.log" || true; xcrun simctl io "$udid" screenshot evidence/launch-error.png || true' ERR
+          curl -fsS "$address" -o "$RUNNER_TEMP/ajani-ready.html"
+          show_page() {
+            for attempt in 1 2 3 4 5 6; do
+              if xcrun simctl openurl "$udid" "$1"; then
+                sleep 5
+                xcrun simctl io "$udid" screenshot --mask=black "$2"
+                return
+              fi
+              xcrun simctl launch "$udid" com.apple.mobilesafari || true
+              echo "Waiting for Safari after attempt $attempt"
+              sleep 8
+            done
+            return 1
+          }
+          show_page "$address" evidence/01-first-view.png
           for fragment in client-work process faq; do
-            xcrun simctl openurl "$udid" "$address#$fragment"
-            sleep 5
-            xcrun simctl io "$udid" screenshot --mask=black "evidence/0$index-fragment-$fragment.png"
-            index=$((index + 1))
-          done
-      - name: Capture Mobile Safari after native swipes
-        timeout-minutes: 3
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          udid="$SIMULATOR_UDID"
-          npm install --global --no-audit --no-fund agent-device@0.21.47
-          agent-device open com.apple.mobilesafari --platform ios --udid "$udid" --no-post-gesture-stabilization --timeout 45000
-          xcrun simctl openurl "$udid" 'http://127.0.0.1:3000/'
-          agent-device wait text 'Discuss a workflow' 15000
-          for position in 385 310 265; do
-            agent-device swipe 210 690 210 "$position" --no-post-gesture-stabilization --timeout 15000
-            sleep 2
-            xcrun simctl io "$udid" screenshot --mask=black "evidence/swipe-$position.png"
+            show_page "$address#$fragment" "evidence/anchor-$fragment.png"
           done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: native-safari-26.5-overlap-after
+          name: native-safari-26.2-launch-after
           path: evidence/*.png
           retention-days: 7
