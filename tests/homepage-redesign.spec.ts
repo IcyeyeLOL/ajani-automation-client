@@ -7,6 +7,26 @@ const credibilityNavigation = [
   ["FAQ", "/#faq"],
 ] as const;
 
+const illustrativeSystems = {
+  network: {
+    title: "System / lead triage map",
+    caption: ["Signals", "qualified next steps"],
+    labels: ["Call", "Form", "Email", "Qualify the lead", "Urgent", "Book", "Follow-up"],
+  },
+  routing: {
+    title: "System / after-hours routing desk",
+    caption: ["Your note", "a route your team can review"],
+    labels: ["New input", "Read context", "Shape route", "Human review", "Awaiting review"],
+  },
+  mindmap: {
+    title: "System / handoff mind map",
+    caption: ["One request", "owners, rules, and handoffs"],
+    labels: ["The repetitive work", "Context", "Rules", "Owner", "Timing", "Human gate"],
+  },
+} as const;
+
+const systemSequence = ["network", "routing", "mindmap"] as const;
+
 test("credibility-first homepage keeps supported navigation and section order", async ({ page }) => {
   await page.goto("/");
 
@@ -87,12 +107,6 @@ test("homepage carousel cycles through all three systems and honors pause state"
   });
   expect(accelerated).toBeGreaterThan(0);
 
-  const sceneTitles = {
-    network: "System / lead triage map",
-    routing: "System / after-hours routing desk",
-    mindmap: "System / handoff mind map",
-  } as const;
-
   const expectScene = async (scene: "network" | "routing" | "mindmap") => {
     await expect.poll(
       () => carousel.getAttribute("data-active-scene"),
@@ -100,18 +114,17 @@ test("homepage carousel cycles through all three systems and honors pause state"
     ).toBe(scene);
     await expect(mountedScenes).toHaveCount(1);
     await expect(sceneViewport).toHaveAttribute("data-scene", scene);
-    await expect(systemTitle).toHaveText(sceneTitles[scene]);
+    await expect(systemTitle).toHaveText(illustrativeSystems[scene].title);
   };
 
-  const sequence = ["network", "routing", "mindmap"] as const;
   const initialScene = await carousel.getAttribute("data-active-scene");
-  const initialIndex = sequence.findIndex((scene) => scene === initialScene);
+  const initialIndex = systemSequence.findIndex((scene) => scene === initialScene);
   expect(initialIndex).toBeGreaterThanOrEqual(0);
-  await expectScene(sequence[initialIndex]);
+  await expectScene(systemSequence[initialIndex]);
   await page.getByRole("button", { name: "Play illustrative systems" }).click();
   await expect(carousel).toHaveAttribute("data-paused", "false");
-  for (let step = 1; step <= sequence.length; step += 1) {
-    await expectScene(sequence[(initialIndex + step) % sequence.length]);
+  for (let step = 1; step <= systemSequence.length; step += 1) {
+    await expectScene(systemSequence[(initialIndex + step) % systemSequence.length]);
   }
 
   await page.getByRole("button", { name: "Pause illustrative systems" }).click();
@@ -152,6 +165,130 @@ test("homepage carousel cycles through all three systems and honors pause state"
       : "network";
   await expectScene(sceneAfterViewportResume);
 });
+
+for (const { width, height, maxCardHeight } of [
+  { width: 320, height: 568, maxCardHeight: 365 },
+  { width: 390, height: 844, maxCardHeight: 395 },
+  { width: 430, height: 932, maxCardHeight: 410 },
+  { width: 844, height: 390, maxCardHeight: 302 },
+]) {
+  test(`illustrative systems stay compact and readable at ${width}×${height}`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height });
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.goto("/");
+    await page.evaluate(() => document.fonts.ready);
+
+    const carousel = page.locator('[data-hero-carousel="true"]');
+    const card = carousel.locator("xpath=ancestor::aside[1]");
+    const scene = carousel.locator('[data-scene-viewport="true"]');
+    const caption = scene.locator('[data-scene-caption="true"]');
+    const title = card.locator('[data-system-preview-title="true"]:visible');
+    await card.scrollIntoViewIfNeeded();
+    await card.getByRole("button", { name: "Pause illustrative systems" }).click();
+    await expect(carousel).toHaveAttribute("data-paused", "true");
+
+    const initialScene = await carousel.getAttribute("data-active-scene");
+    const firstSceneIndex = systemSequence.findIndex((name) => name === initialScene);
+    expect(firstSceneIndex).toBeGreaterThanOrEqual(0);
+    const cardHeights = [];
+
+    for (let step = 0; step < systemSequence.length; step += 1) {
+      const name = systemSequence[(firstSceneIndex + step) % systemSequence.length];
+      const system = illustrativeSystems[name];
+      if (step > 0) await scene.dispatchEvent("animationiteration");
+      await expect(scene).toHaveAttribute("data-scene", name);
+      await expect(title).toHaveText(system.title);
+      for (const text of system.caption) await expect(caption).toContainText(text);
+
+      // Inspect a frame where the scene, station names, and caption are visible.
+      await scene.evaluate((element) => {
+        for (const animation of element.getAnimations({ subtree: true })) {
+          const duration = Number(animation.effect?.getTiming().duration);
+          if (Number.isFinite(duration) && duration > 0) animation.currentTime = duration * 0.85;
+        }
+      });
+      await title.evaluate((element) => element.getAnimations().forEach((animation) => animation.finish()));
+      await expect(scene).toHaveCSS("opacity", "1");
+      await expect(title).toHaveCSS("opacity", "1");
+      await expect(caption).toHaveCSS("opacity", "1");
+
+      const layout = await card.evaluate((element) => {
+        const sceneViewport = element.querySelector('[data-scene-viewport="true"]')!;
+        const diagram = Array.from(sceneViewport.querySelectorAll("svg")).find((svg) => svg.getBoundingClientRect().width > 0)!;
+        const canvas = diagram.getBoundingClientRect();
+        const caption = sceneViewport.querySelector('[data-scene-caption="true"]')!;
+        const captionRect = caption.getBoundingClientRect();
+        const title = Array.from(element.querySelectorAll('[data-system-preview-title="true"]'))
+          .find((node) => node.getBoundingClientRect().width > 0)!;
+        const titleRect = title.getBoundingClientRect();
+        const pauseRect = element.querySelector('button[aria-label="Play illustrative systems"]')!.getBoundingClientRect();
+        const cardRect = element.getBoundingClientRect();
+
+        const contains = (outer: DOMRect, inner: DOMRect) => inner.width > 0 && inner.height > 0
+          && inner.left >= outer.left - 1 && inner.right <= outer.right + 1
+          && inner.top >= outer.top - 1 && inner.bottom <= outer.bottom + 1;
+        const overlaps = (first: DOMRect, second: DOMRect) => Math.min(first.right, second.right) - Math.max(first.left, second.left) > 1
+          && Math.min(first.bottom, second.bottom) - Math.max(first.top, second.top) > 1;
+
+        const labels = Array.from(diagram.querySelectorAll("text")).map((label) => {
+          const bounds = label.getBoundingClientRect();
+          const matrix = label.getScreenCTM()!;
+          return {
+            text: label.textContent?.replace(/\s+/g, " ").trim() ?? "",
+            bounds,
+            fontSize: parseFloat(getComputedStyle(label).fontSize) * Math.hypot(matrix.c, matrix.d),
+          };
+        });
+        const problems = [];
+        for (const [index, label] of labels.entries()) {
+          if (!contains(canvas, label.bounds)) problems.push(`${label.text} leaves the canvas`);
+          for (const other of labels.slice(index + 1)) {
+            if (overlaps(label.bounds, other.bounds)) problems.push(`${label.text} overlaps ${other.text}`);
+          }
+        }
+
+        return {
+          cardHeight: cardRect.height,
+          cardWidth: cardRect.width,
+          cardOnScreen: cardRect.left >= 0 && cardRect.right <= document.documentElement.clientWidth + 1,
+          diagramOnCard: contains(cardRect, canvas),
+          captionClear: contains(cardRect, captionRect) && !overlaps(captionRect, canvas),
+          captionFontSize: parseFloat(getComputedStyle(caption).fontSize),
+          titleClear: contains(cardRect, titleRect) && !overlaps(titleRect, pauseRect)
+            && title.scrollWidth <= title.clientWidth + 1 && title.scrollHeight <= title.clientHeight + 1,
+          titleFontSize: parseFloat(getComputedStyle(title).fontSize),
+          pauseOnCard: contains(cardRect, pauseRect),
+          pauseSize: Math.min(pauseRect.width, pauseRect.height),
+          problems,
+          labelSizes: labels.map(({ text, fontSize }) => ({ text, fontSize })),
+        };
+      });
+
+      expect(layout.cardHeight, name).toBeLessThanOrEqual(maxCardHeight);
+      if (width < height) expect(layout.cardWidth, name).toBeGreaterThanOrEqual(width - 48);
+      expect(layout.cardOnScreen && layout.diagramOnCard, name).toBe(true);
+      expect(layout.titleClear && layout.captionClear, name).toBe(true);
+      expect(layout.titleFontSize, name).toBeGreaterThanOrEqual(10);
+      expect(layout.captionFontSize, name).toBeGreaterThanOrEqual(9.5);
+      expect(layout.pauseOnCard, name).toBe(true);
+      expect(layout.pauseSize, name).toBeGreaterThanOrEqual(44);
+      expect(layout.problems, name).toEqual([]);
+      for (const text of system.labels) {
+        const label = layout.labelSizes.find((entry) => entry.text === text);
+        expect(Math.round(label?.fontSize ?? 0), `${name}: ${text}`).toBeGreaterThanOrEqual(8);
+      }
+      cardHeights.push(layout.cardHeight);
+
+      if (width === 390) {
+        const path = testInfo.outputPath(`${name}-compact-mobile.png`);
+        await card.screenshot({ path, scale: "css" });
+        await testInfo.attach(`${name}-compact-mobile`, { path });
+      }
+    }
+
+    expect(Math.max(...cardHeights) - Math.min(...cardHeights)).toBeLessThanOrEqual(1);
+  });
+}
 
 test("after-hours routing labels fit their stations without colliding with stage numbers", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });

@@ -980,15 +980,20 @@
       1280px
     );
   }
-  .heroInner { padding: 40px 0 48px; gap: 24px; }
+  .heroInner { padding: 40px 0 32px; gap: 20px; }
   .heroCopy h1 { margin-top: 16px; font-size: clamp(46px, 13vw, 60px); line-height: .93; }
   .heroLede { margin-top: 22px; font-size: 15.5px; }
   .heroActions { display: grid; grid-template-columns: 1fr; gap: 9px; margin-top: 22px; }
   .primaryCta,
   .secondaryCta { width: 100%; }
   .heroProof { margin-top: 17px; line-height: 1.5; }
-  .heroVisual { border-radius: 14px; }
-  .heroVisualHead { min-height: 58px; padding: 6px 14px; font-size: 10px; gap: 10px; }
+  .heroVisual {
+    justify-self: center;
+    width: min(100%, 420px);
+    border-radius: 14px;
+    box-shadow: 0 16px 34px rgba(57, 42, 34, .1);
+  }
+  .heroVisualHead { min-height: 54px; padding: 4px 12px; font-size: 10px; gap: 10px; }
   .previewTitle { gap: 8px; }
   .previewTitle > i { display: none; }
   .previewControls { gap: 8px; }
@@ -997,7 +1002,7 @@
   .sceneTicks i { width: 8px; }
   .sceneTicks i[data-active="true"] { width: 14px; }
   .previewPause { width: 44px; height: 44px; }
-  .heroVisualBody { min-height: clamp(360px, 104vw, 500px); padding: 18px 10px 16px; }
+  .heroVisualBody { min-height: 0; padding: 10px 12px 12px; }
   .heroVisualBody::before { opacity: .58; transform: none; animation: none; }
   .section { padding: 56px 0; }
   .modelSection { padding-bottom: 53px; }
@@ -1029,6 +1034,19 @@
 
 @media (max-width: 360px) {
   .heroCopy h1 { font-size: 43px; }
+}
+
+@media (min-width: 621px) and (max-width: 960px) and (max-height: 480px) and (orientation: landscape) {
+  .heroInner { gap: 24px; padding-bottom: 32px; }
+  .heroVisual {
+    justify-self: center;
+    width: min(100%, 550px);
+    border-radius: 18px;
+    box-shadow: 0 16px 34px rgba(57, 42, 34, .1);
+  }
+  .heroVisualHead { min-height: 54px; padding: 4px 16px; }
+  .heroVisualBody { min-height: 0; padding: 10px 14px; }
+  .previewPause { width: 44px; height: 44px; }
 }
 
 /* ---------- evidence-led homepage expansion ---------- */

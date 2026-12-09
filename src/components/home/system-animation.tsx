@@ -20,6 +20,8 @@ type SceneLayout = {
   viewBox: string;
 };
 
+const MOBILE_VIEW_BOX = "0 0 360 304";
+
 const DESKTOP_LAYOUT: SceneLayout = {
   viewBox: "0 0 730 270",
   signal: { x: 10, y: 124, width: 145, height: 96 },
@@ -34,15 +36,15 @@ const DESKTOP_LAYOUT: SceneLayout = {
 };
 
 const MOBILE_LAYOUT: SceneLayout = {
-  viewBox: "0 0 360 370",
-  signal: { x: 10, y: 18, width: 154, height: 104 },
-  context: { x: 196, y: 12, width: 154, height: 132 },
-  route: { x: 10, y: 210, width: 164, height: 132 },
-  review: { x: 196, y: 194, width: 154, height: 152 },
+  viewBox: MOBILE_VIEW_BOX,
+  signal: { x: 10, y: 12, width: 154, height: 100 },
+  context: { x: 196, y: 8, width: 154, height: 128 },
+  route: { x: 10, y: 160, width: 164, height: 120 },
+  review: { x: 196, y: 151, width: 154, height: 130 },
   paths: [
-    "M164 70C177 70 182 78 196 78",
-    "M273 144C273 179 92 176 92 210",
-    "M174 276C184 276 186 270 196 270",
+    "M164 62C177 62 182 72 196 72",
+    "M273 136C273 153 92 142 92 160",
+    "M174 220C184 220 186 216 196 216",
   ],
 };
 
@@ -202,12 +204,12 @@ function ReviewStation({ box }: { box: StationBox }) {
 }
 
 function NetworkDiagram({ mobile }: { mobile: boolean }) {
-  const viewBox = mobile ? "0 0 360 370" : "0 0 730 270";
+  const viewBox = mobile ? MOBILE_VIEW_BOX : "0 0 730 270";
   const sources = mobile
     ? [
-        { x: 58, y: 50, label: "Call" },
-        { x: 180, y: 50, label: "Form" },
-        { x: 302, y: 50, label: "Email" },
+        { x: 58, y: 37, label: "Call" },
+        { x: 180, y: 37, label: "Form" },
+        { x: 302, y: 37, label: "Email" },
       ]
     : [
         { x: 70, y: 48, label: "Call" },
@@ -215,13 +217,15 @@ function NetworkDiagram({ mobile }: { mobile: boolean }) {
         { x: 70, y: 216, label: "Email" },
       ];
   const hub = mobile
-    ? { x: 83, y: 126, width: 194, height: 108 }
+    ? { x: 83, y: 102, width: 194, height: 95 }
     : { x: 270, y: 80, width: 190, height: 110 };
+  const matrixCenterY = mobile ? 61 : hub.height * .61;
+  const matrixTransform = `translate(${hub.width / 2} ${matrixCenterY})${mobile ? " scale(.86)" : ""}`;
   const outputs = mobile
     ? [
-        { x: 18, y: 292, width: 100, label: "Urgent" },
-        { x: 130, y: 292, width: 100, label: "Book" },
-        { x: 242, y: 292, width: 100, label: "Follow-up" },
+        { x: 18, y: 234, width: 100, label: "Urgent" },
+        { x: 130, y: 234, width: 100, label: "Book" },
+        { x: 242, y: 234, width: 100, label: "Follow-up" },
       ]
     : [
         { x: 570, y: 25, width: 125, label: "Urgent" },
@@ -230,12 +234,12 @@ function NetworkDiagram({ mobile }: { mobile: boolean }) {
       ];
   const paths = mobile
     ? [
-        "M58 76C58 103 120 101 132 126",
-        "M180 76V126",
-        "M302 76C302 103 240 101 228 126",
-        "M132 234C122 258 68 263 68 292",
-        "M180 234V292",
-        "M228 234C238 258 292 263 292 292",
+        "M58 63C58 84 120 79 132 102",
+        "M180 63V102",
+        "M302 63C302 84 240 79 228 102",
+        "M132 197C122 213 68 216 68 234",
+        "M180 197V234",
+        "M228 197C238 213 292 216 292 234",
       ]
     : [
         "M96 48C181 48 188 106 270 106",
@@ -270,9 +274,9 @@ function NetworkDiagram({ mobile }: { mobile: boolean }) {
               <ellipse className={styles.networkShadow} cy="29" rx="20" ry="4" />
               <circle className={styles.networkNodeBack} cy="4" r="26" />
               <circle className={styles.networkNodeFace} r="26" />
-              <circle className={styles.networkSeed} r="7" />
-              <path className={styles.networkSeedMark} d="M-3 0h6M0-3v6" />
-              <text className={styles.networkLabel} y="43">{source.label}</text>
+              <circle className={styles.networkSeed} cy={mobile ? -6 : undefined} r="7" />
+              <path className={styles.networkSeedMark} d={mobile ? "M-3 -6h6M0 -9v6" : "M-3 0h6M0-3v6"} />
+              <text className={styles.networkLabel} y={mobile ? 16 : 43}>{source.label}</text>
             </g>
           ))}
         </g>
@@ -282,7 +286,7 @@ function NetworkDiagram({ mobile }: { mobile: boolean }) {
           <rect className={styles.networkHubBack} height={hub.height} rx="22" width={hub.width} x="7" y="9" />
           <rect className={styles.networkHubFace} height={hub.height} rx="22" width={hub.width} />
           <text className={styles.networkHubLabel} x="18" y="27">Qualify the lead</text>
-          <g className={styles.networkMatrix} transform={`translate(${hub.width / 2} ${hub.height * .61})`}>
+          <g className={styles.networkMatrix} transform={matrixTransform}>
             <path d="M-48 0h96M0-28v56M-34-20 34 20M-34 20 34-20" />
             <circle cx="-48" r="6" />
             <circle cy="-28" r="6" />
@@ -327,17 +331,17 @@ type MindNode = {
 };
 
 function MindMapDiagram({ mobile }: { mobile: boolean }) {
-  const viewBox = mobile ? "0 0 360 370" : "0 0 730 270";
+  const viewBox = mobile ? MOBILE_VIEW_BOX : "0 0 730 270";
   const core = mobile
-    ? { x: 91, y: 94, width: 178, height: 106 }
+    ? { x: 91, y: 76, width: 178, height: 91 }
     : { x: 276, y: 77, width: 178, height: 116 };
   const nodes: MindNode[] = mobile
     ? [
-        { x: 10, y: 10, width: 142, height: 56, label: "Context", phase: "early" },
-        { x: 208, y: 10, width: 142, height: 56, label: "Rules", phase: "early" },
-        { x: 10, y: 226, width: 142, height: 54, label: "Owner", phase: "middle" },
-        { x: 208, y: 226, width: 142, height: 54, label: "Timing", phase: "middle" },
-        { x: 100, y: 298, width: 160, height: 58, label: "Human gate", phase: "late", human: true },
+        { x: 10, y: 8, width: 142, height: 47, label: "Context", phase: "early" },
+        { x: 208, y: 8, width: 142, height: 47, label: "Rules", phase: "early" },
+        { x: 10, y: 187, width: 142, height: 46, label: "Owner", phase: "middle" },
+        { x: 208, y: 187, width: 142, height: 46, label: "Timing", phase: "middle" },
+        { x: 100, y: 249, width: 160, height: 45, label: "Human gate", phase: "late", human: true },
       ]
     : [
         { x: 35, y: 25, width: 145, height: 58, label: "Context", phase: "early" },
@@ -348,11 +352,11 @@ function MindMapDiagram({ mobile }: { mobile: boolean }) {
       ];
   const paths = mobile
     ? [
-        { d: "M122 94C122 77 81 82 81 66", phase: "early" },
-        { d: "M238 94C238 77 279 82 279 66", phase: "early" },
-        { d: "M122 200C122 217 81 212 81 226", phase: "middle" },
-        { d: "M238 200C238 217 279 212 279 226", phase: "middle" },
-        { d: "M180 200V298", phase: "late" },
+        { d: "M122 76C122 63 81 66 81 55", phase: "early" },
+        { d: "M238 76C238 63 279 66 279 55", phase: "early" },
+        { d: "M122 167C122 181 81 178 81 187", phase: "middle" },
+        { d: "M238 167C238 181 279 178 279 187", phase: "middle" },
+        { d: "M180 167V249", phase: "late" },
       ]
     : [
         { d: "M276 108C235 108 225 54 180 54", phase: "early" },
@@ -384,8 +388,8 @@ function MindMapDiagram({ mobile }: { mobile: boolean }) {
           <ellipse className={styles.mindShadow} cx={core.width / 2 + 3} cy={core.height + 12} rx={core.width * .3} ry="7" />
           <rect className={styles.mindCoreBack} height={core.height} rx="28" width={core.width} x="7" y="9" />
           <rect className={styles.mindCoreFace} height={core.height} rx="28" width={core.width} />
-          <text className={styles.mindEyebrow} x={core.width / 2} y="30">Request map</text>
-          <text className={styles.mindTitle} x={core.width / 2} y="58">The repetitive work</text>
+          <text className={styles.mindEyebrow} x={core.width / 2} y={mobile ? 24 : 30}>Request map</text>
+          <text className={styles.mindTitle} x={core.width / 2} y={mobile ? 46 : 58}>The repetitive work</text>
           <g className={styles.mindChips}>
             <rect height="16" rx="8" width="45" x="23" y={core.height - 34} />
             <rect height="16" rx="8" width="35" x="72" y={core.height - 34} />

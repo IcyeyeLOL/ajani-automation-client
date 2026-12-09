@@ -890,8 +890,29 @@
 }
 
 @media (max-width: 620px) {
-  .wrap { gap: 11px; }
   .desktopScene { display: none; }
-  .mobileScene { display: block; width: min(100%, 440px); }
-  .caption { max-width: 32ch; font-size: 9.5px; }
+  .mobileScene { display: block; width: min(100%, 336px); }
+  .sceneViewport,
+  .staticFallback { gap: 8px; }
+
+  .mobileScene :is(.trackShadow, .networkTrack, .mindTrack) { stroke-width: 6; }
+  .mobileScene :is(.activeTrack, .networkPath, .mindBranch) { stroke-width: 2.4; }
+  .mobileScene :is(.networkLabel, .outputLabel, .awaitingPill text) { font-size: 11.25px; }
+  .mobileScene .outputLabel { letter-spacing: .025em; }
+  .mobileScene .awaitingPill text { letter-spacing: .012em; }
+  .mobileScene .mindNodeLabel { font-size: 11.5px; }
+
+  .caption { max-width: 100%; gap: 4px 6px; font-size: 9.5px; line-height: 1.5; }
+}
+
+@media (max-width: 350px) {
+  .caption {
+    align-content: center;
+    min-height: calc(3em + 4px);
+  }
+}
+
+@media (min-width: 621px) and (max-width: 960px) and (max-height: 480px) and (orientation: landscape) {
+  .desktopScene :is(.networkLabel, .outputLabel, .awaitingPill text, .mindNodeLabel) { font-size: 11.5px; }
+  .desktopScene .awaitingPill text { letter-spacing: .012em; }
 }
