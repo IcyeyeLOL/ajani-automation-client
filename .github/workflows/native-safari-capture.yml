@@ -46,7 +46,7 @@ jobs:
           curl --retry 15 --retry-connrefused --retry-delay 1 --max-time 6 -fsS http://127.0.0.1:3000/ -o "$RUNNER_TEMP/ajani-page.html"
           grep -q 'Open navigation menu' "$RUNNER_TEMP/ajani-page.html"
       - name: Boot iPhone 17 Pro on iOS 26.2
-        timeout-minutes: 4
+        timeout-minutes: 5
         run: |
           set -euo pipefail
           sudo xcode-select --switch /Applications/Xcode_26.2.app/Contents/Developer
@@ -63,7 +63,7 @@ jobs:
           import time
 
           udid = sys.argv[1]
-          deadline = time.monotonic() + 130
+          deadline = time.monotonic() + 225
 
           def simctl(*args):
               return run(["xcrun", "simctl", *args], stdout=PIPE, stderr=DEVNULL,
@@ -85,10 +85,24 @@ jobs:
                   pass
               time.sleep(3)
           else:
-              sys.exit("Simulator did not produce a screenshot within 130 seconds")
+              sys.exit("Simulator did not produce a screenshot within 225 seconds")
           PY
-          xcrun simctl ui "$udid" appearance light
-          xcrun simctl status_bar "$udid" override --time '09:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100
+          python3 - "$udid" <<'PY'
+          import subprocess
+          import sys
+
+          udid = sys.argv[1]
+          for args in (
+              ("ui", udid, "appearance", "light"),
+              ("status_bar", udid, "override", "--time", "09:41", "--dataNetwork", "wifi",
+               "--wifiMode", "active", "--wifiBars", "3", "--cellularMode", "active",
+               "--cellularBars", "4", "--batteryState", "discharging", "--batteryLevel", "100"),
+          ):
+              try:
+                  subprocess.run(["xcrun", "simctl", *args], timeout=12, check=True)
+              except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                  print(f"Optional simulator {args[0]} override was unavailable")
+          PY
       - name: Open Ajani Flow in Mobile Safari
         id: open_safari
         timeout-minutes: 2
@@ -98,6 +112,12 @@ jobs:
           xcrun simctl openurl "$SIMULATOR_UDID" 'http://127.0.0.1:3000/'
           sleep 5
           xcrun simctl io "$SIMULATOR_UDID" screenshot --mask=black evidence/01-open-page.png
+          for fragment in client-work process faq; do
+            xcrun simctl openurl "$SIMULATOR_UDID" "http://127.0.0.1:3000/#$fragment"
+            sleep 2
+            xcrun simctl io "$SIMULATOR_UDID" screenshot --mask=black "evidence/anchor-$fragment.png"
+          done
+          xcrun simctl openurl "$SIMULATOR_UDID" 'http://127.0.0.1:3000/'
       - name: Capture Safari after native swipes or fragment fallback
         if: ${{ !cancelled() && steps.open_safari.outcome != 'skipped' }}
         timeout-minutes: 3
