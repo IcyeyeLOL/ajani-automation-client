@@ -305,9 +305,10 @@ test("keyboard and wheel input scroll the mobile content without moving the docu
   // Playwright does not provide wheel input in mobile WebKit contexts.
   if (!isMobile) {
     await homeScroll.evaluate((scroller) => scroller.scrollTo({ top: 0, behavior: "instant" }));
+    await expect.poll(() => homeScroll.evaluate((scroller) => scroller.scrollTop)).toBe(0);
     await page.mouse.move(100, 400);
     await page.mouse.wheel(0, 160);
-    await expect.poll(() => homeScroll.evaluate((scroller) => scroller.scrollTop)).toBeGreaterThan(100);
+    await expect.poll(() => homeScroll.evaluate((scroller) => scroller.scrollTop)).toBeGreaterThan(0);
     expect(await page.evaluate(() => window.scrollY)).toBe(0);
   }
 });

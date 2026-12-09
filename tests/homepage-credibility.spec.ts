@@ -213,8 +213,10 @@ test("credibility homepage and conventional navigation remain contained on mobil
     await expect(page.getByRole("heading", { name: "Proof you can inspect." })).toHaveCount(0);
     await expect(page.getByText("Client work and delivery", { exact: true })).toHaveCount(0);
     await expect(page.getByRole("heading", { name: "Ajani integrates with" })).toBeVisible();
-    await page.locator("#client-work").scrollIntoViewIfNeeded();
-    await expect(page.getByRole("heading", { name: "Client proof library. See the work move." })).toBeVisible();
+    await page.locator("#client-work").evaluate((section) => {
+      section.scrollIntoView({ block: "start", behavior: "instant" });
+    });
+    await expect(page.getByRole("heading", { name: "Client proof library. See the work move." })).toBeInViewport();
     const carousel = page.getByRole("group", { name: "Client proof carousel" });
     for (const controlName of ["Pause client proof scroll"]) {
       const bounds = await carousel.getByRole("button", { name: controlName }).boundingBox();
