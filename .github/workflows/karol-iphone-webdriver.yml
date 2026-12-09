@@ -1,0 +1,60 @@
+name: Karol in iPhone Safari WebDriver
+
+on:
+  push:
+    branches: [codex/karol-safaridriver-evidence]
+
+permissions:
+  contents: read
+
+jobs:
+  safari:
+    runs-on: macos-15
+    timeout-minutes: 24
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - name: Boot an iPhone 16 on iOS 18.6
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          runtime=com.apple.CoreSimulator.SimRuntime.iOS-18-6
+          udid=$(xcrun simctl list devices available -j | jq -er --arg runtime "$runtime" '[.devices[$runtime][] | select(.name == "iPhone 16")][0].udid')
+          echo "KAROL_SIM_UDID=$udid" >> "$GITHUB_ENV"
+          mkdir -p evidence
+          nohup xcrun simctl bootstatus "$udid" -b > "$PWD/evidence/boot.log" 2>&1 </dev/null &
+      - uses: actions/checkout@v4
+        with:
+          path: check
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: .github/safari-evidence/karol-webdriver.py
+      - name: Block YouTube on the isolated runner
+        run: |
+          set -euo pipefail
+          youtube='youtube.com www.youtube.com m.youtube.com youtu.be youtube-nocookie.com www.youtube-nocookie.com i.ytimg.com img.youtube.com youtubei.googleapis.com youtube.googleapis.com googlevideo.com'
+          {
+            echo "127.0.0.1 $youtube"
+            echo "::1 $youtube"
+          } | sudo tee -a /etc/hosts > /dev/null
+          sudo dscacheutil -flushcache
+          for host in $youtube; do
+            result=$(dscacheutil -q host -a name "$host")
+            grep -Eq '127\.0\.0\.1|::1' <<<"$result"
+            printf '%s is loopback-only\n' "$host"
+          done | tee evidence/blocked-hosts.log
+          curl -fsS --max-time 10 https://ajaniflow.com/videos/testimonials/karol-granker.vtt | grep -m1 '^WEBVTT'
+      - name: Run the live Safari playback checks
+        timeout-minutes: 18
+        run: |
+          set -euo pipefail
+          /usr/bin/safaridriver --enable
+          nohup /usr/bin/safaridriver --port 4021 > "$PWD/evidence/safaridriver.log" 2>&1 </dev/null &
+          curl -sS --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:4021/status
+          python3 -u check/.github/safari-evidence/karol-webdriver.py | tee evidence/result.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: karol-live-iphone-safari-webdriver
+          path: evidence/
+          retention-days: 7
