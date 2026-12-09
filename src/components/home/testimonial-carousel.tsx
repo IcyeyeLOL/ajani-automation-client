@@ -63,6 +63,7 @@ function LocalClientVideo({
   captions,
   engaged,
   onPlay,
+  centeredPlay = false,
 }: {
   person: string;
   number: string;
@@ -71,6 +72,7 @@ function LocalClientVideo({
   captions: string;
   engaged: boolean;
   onPlay: () => void;
+  centeredPlay?: boolean;
 }) {
   return (
     <div className={`${styles.videoFrame} ${styles.localVideoFrame}`}>
@@ -83,7 +85,7 @@ function LocalClientVideo({
       ) : (
         <button
           aria-label={`Play ${person}'s client testimonial video`}
-          className={`${styles.videoPoster} ${styles.localVideoPoster}`}
+          className={`${styles.videoPoster} ${styles.localVideoPoster}${centeredPlay ? ` ${styles.centeredVideoPoster}` : ""}`}
           onClick={onPlay}
           type="button"
         >
@@ -272,7 +274,7 @@ export function TestimonialCarousel() {
   }, [positionCards, shouldAutoAdvance]);
 
   const handlePointerDown = (event: PointerEvent<HTMLOListElement>) => {
-    if (prefersReducedMotion || event.pointerType === "mouse" || (event.target as HTMLElement).closest("button, a, video, iframe")) return;
+    if (prefersReducedMotion || event.pointerType === "mouse" || (event.target as HTMLElement).closest("button, a, video")) return;
     if (manualFrameRef.current !== null) cancelAnimationFrame(manualFrameRef.current);
     manualFrameRef.current = null;
     dragRef.current = { pointerId: event.pointerId, startX: event.clientX, startOffset: offsetRef.current, didDrag: false };
@@ -400,7 +402,7 @@ export function TestimonialCarousel() {
         onWheel={(event) => {
           if (prefersReducedMotion) return;
           if (Math.abs(event.deltaX) <= Math.abs(event.deltaY)) return;
-          if ((event.target as HTMLElement).closest("video, iframe")) return;
+          if ((event.target as HTMLElement).closest("video")) return;
           setAutoPlay(false);
           offsetRef.current += event.deltaX;
           positionCards();
@@ -512,31 +514,16 @@ export function TestimonialCarousel() {
             data-active={activeIndex === 2 ? "true" : "false"}
             data-testimonial-status="current"
           >
-            <div className={styles.videoFrame}>
-              {engagedVideo === 2 ? (
-                <iframe
-                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                  allowFullScreen
-                  referrerPolicy="strict-origin-when-cross-origin"
-                  src="https://www.youtube-nocookie.com/embed/upEkMB8pYRA?autoplay=1&rel=0"
-                  title="Karol client testimonial video in the client proof carousel"
-                />
-              ) : (
-                <button
-                  aria-label="Play Karol's client testimonial video"
-                  className={styles.videoPoster}
-                  onClick={() => startVideo(2)}
-                  type="button"
-                >
-                  <span aria-hidden="true" className={styles.posterPlay}>
-                    <svg viewBox="0 0 24 24"><path d="m9 7 8 5-8 5V7Z" /></svg>
-                  </span>
-                  <strong>Play Karol&apos;s client video</strong>
-                  <small>Scroll stops before playback</small>
-                </button>
-              )}
-              <span className={styles.videoNumber}>03 / Client video</span>
-            </div>
+            <LocalClientVideo
+              captions="/videos/testimonials/karol-granker.vtt"
+              centeredPlay
+              engaged={engagedVideo === 2}
+              number="03"
+              onPlay={() => startVideo(2)}
+              person="Karol"
+              poster="/videos/testimonials/karol-granker-poster.jpg"
+              source="/videos/testimonials/karol-granker.mp4"
+            />
 
             <div className={styles.cardBody}>
               <div className={styles.identityRow}>

@@ -269,13 +269,6 @@
   background: #181615;
 }
 
-.videoFrame iframe {
-  display: block;
-  width: 100%;
-  height: 100%;
-  border: 0;
-}
-
 .localVideoFrame video {
   display: block;
   width: 100%;
@@ -404,10 +397,6 @@
   padding: 24px;
   place-content: center;
   border: 0;
-  background:
-    linear-gradient(rgba(18, 15, 14, .22), rgba(18, 15, 14, .72)),
-    url("https://i.ytimg.com/vi/upEkMB8pYRA/hqdefault.jpg") center / cover no-repeat,
-    #181615;
   color: #fffdfa;
   cursor: pointer;
   text-align: center;
@@ -461,6 +450,18 @@
 }
 .localVideoPoster strong { grid-column: 2; grid-row: 1; margin: 0; font-size: 15px; }
 .localVideoPoster small { grid-column: 2; grid-row: 2; margin: 0; font-size: 10px; }
+
+.centeredVideoPoster { grid-template-columns: minmax(0, 1fr); text-align: center; }
+.centeredVideoPoster strong,
+.centeredVideoPoster small { grid-column: 1; }
+.centeredVideoPoster .posterPlay {
+  position: absolute;
+  inset: 0;
+  width: 58px;
+  grid-area: auto;
+  margin: auto;
+  border-radius: 13px;
+}
 
 .videoPoster:focus-visible {
   outline: 4px solid #f0c398;

@@ -138,13 +138,17 @@ test("credibility homepage exposes proof, process, and honest prelaunch states",
   await expect(carousel).toHaveAttribute("data-pause-reason", "video");
   await expect(dexterVideo).toHaveCount(0);
   await carousel.getByRole("button", { name: "Play Karol's client testimonial video" }).click();
-  const testimonialFrame = carousel.getByTitle("Karol client testimonial video in the client proof carousel");
-  await expect(testimonialFrame).toBeVisible();
-  await expect(testimonialFrame).toHaveAttribute("src", /^https:\/\/www\.youtube-nocookie\.com\/embed\//);
+  const karolVideo = carousel.locator('video[aria-label="Karol client testimonial video"]');
+  await expect(karolVideo).toBeVisible();
+  await expect(karolVideo).toHaveAttribute("poster", "/videos/testimonials/karol-granker-poster.jpg");
+  await expect(karolVideo.locator("source")).toHaveAttribute("src", "/videos/testimonials/karol-granker.mp4");
+  const karolCaptions = karolVideo.locator('track[kind="captions"][srclang="en"]');
+  await expect(karolCaptions).toHaveAttribute("src", "/videos/testimonials/karol-granker.vtt");
+  await expect(carousel.locator("iframe")).toHaveCount(0);
   await expect(carousel).toHaveAttribute("data-carousel-state", "paused");
   await expect(carousel).toHaveAttribute("data-pause-reason", "video");
   await carousel.getByRole("button", { name: "Play client proof scroll" }).click();
-  await expect(testimonialFrame).toHaveCount(0);
+  await expect(karolVideo).toHaveCount(0);
   await expect(carousel).toHaveAttribute("data-carousel-state", "playing");
 
   await page.locator("#faq").scrollIntoViewIfNeeded();
