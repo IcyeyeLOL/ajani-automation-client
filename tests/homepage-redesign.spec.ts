@@ -186,6 +186,9 @@ for (const { width, height, maxCardHeight } of [
     await card.scrollIntoViewIfNeeded();
     await card.getByRole("button", { name: "Pause illustrative systems" }).click();
     await expect(carousel).toHaveAttribute("data-paused", "true");
+    await card.evaluate(async (element) => {
+      await Promise.allSettled(element.getAnimations().map((animation) => animation.finished));
+    });
 
     const initialScene = await carousel.getAttribute("data-active-scene");
     const firstSceneIndex = systemSequence.findIndex((name) => name === initialScene);

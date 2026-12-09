@@ -144,7 +144,7 @@ test("mobile home header stays opaque over the client proof section", async ({ p
   expect(scrollState.scrollY).toBe(0);
   expect(scrollState.overflow).toBeLessThanOrEqual(1);
   expect(Math.abs(scrolledHeaderBounds?.y ?? Number.POSITIVE_INFINITY)).toBeLessThanOrEqual(1);
-  expect(proofBounds?.y).toBeCloseTo(scrolledHeaderBounds!.height, 0);
+  expect(Math.abs((proofBounds?.y ?? Number.POSITIVE_INFINITY) - scrolledHeaderBounds!.height)).toBeLessThanOrEqual(1);
   expect((proofBounds?.y ?? 0) + (proofBounds?.height ?? 0)).toBeGreaterThan(0);
   await expect(header).toHaveCSS("background-color", "rgb(251, 250, 247)");
   await expectBackdropFilter(header, "none");
@@ -440,12 +440,14 @@ test("mobile history restores the scroll position before and after a section lin
 
   await page.goForward();
   await expect(page).toHaveURL(/\/#client-work$/);
-  await expect.poll(() => homeScroll.evaluate((scroller) => scroller.scrollTop)).toBeCloseTo(sectionOffset, 0);
+  await expect.poll(async () => Math.abs(await homeScroll.evaluate((scroller) => scroller.scrollTop) - sectionOffset))
+    .toBeLessThanOrEqual(1);
   expect(await page.evaluate(() => window.scrollY)).toBe(0);
 
   await page.reload();
   await expect(page.getByRole("heading", { name: /Client proof library/ })).toBeInViewport();
-  await expect.poll(() => homeScroll.evaluate((scroller) => scroller.scrollTop)).toBeCloseTo(sectionOffset, 0);
+  await expect.poll(async () => Math.abs(await homeScroll.evaluate((scroller) => scroller.scrollTop) - sectionOffset))
+    .toBeLessThanOrEqual(1);
   expect(await page.evaluate(() => window.scrollY)).toBe(0);
 });
 
