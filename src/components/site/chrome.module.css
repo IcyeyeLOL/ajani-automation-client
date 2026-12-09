@@ -337,21 +337,12 @@
   outline-offset: 5px;
 }
 
-/* iPhone landscape can remain wider than the collapsed-navigation breakpoint.
-   Keep the homepage's edge-to-edge viewport safe and opaque in either
-   orientation, and give WebKit a fixed top paint to sample after BFCache or
-   client-side navigation restoration. */
-@media (max-width: 1024px) {
-  :global(html):has(.header[data-safe-area="cover"])::before {
-    position: fixed;
-    top: 0;
-    right: 0;
-    left: 0;
-    z-index: 21;
-    height: max(var(--site-status-area-height, env(safe-area-inset-top, 0px)), 1px);
-    background: #fbfaf7;
-    content: "";
-    pointer-events: none;
+@media (max-width: 1120px) {
+  /* Safari extends the solid color of a viewport-fixed header into the
+     status bar. Match the page canvas for overscroll and browser fallback. */
+  :global(html):has(.header[data-safe-area="cover"][data-tone="light"]),
+  :global(body):has(.header[data-safe-area="cover"][data-tone="light"]) {
+    background-color: var(--paper);
   }
 
   .skipLink[data-safe-area="cover"] {
@@ -359,34 +350,23 @@
   }
   .skipLink[data-safe-area="cover"]:focus { transform: translateY(var(--site-safe-area-top)); }
 
-  .header[data-safe-area="cover"][data-tone="light"] {
-    background: #fbfaf7;
-    box-shadow: none;
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
-
-  .footer[data-safe-area="cover"] .footerInner {
-    padding-bottom: calc(25px + var(--site-safe-area-bottom));
-  }
-}
-
-@media (max-width: 1120px) {
   .header { padding: 8px 0; }
   .header[data-safe-area="cover"] {
     padding:
-      calc(8px + var(--site-safe-area-top))
+      calc(var(--site-mobile-header-padding, 8px) + var(--site-safe-area-top))
       var(--site-safe-area-right)
-      8px
+      var(--site-mobile-header-padding, 8px)
       var(--site-safe-area-left);
   }
 
-  /* Mobile Safari can extend sticky backdrop-filter layers into its browser
-     chrome. Keep the light mobile header opaque so photography never bleeds
-     through the bar or produces a seam that differs between Safari and in-app
-     browsers. */
+  .header[data-safe-area="cover"][data-tone="light"] {
+    position: fixed;
+    inset: 0 0 auto;
+    height: var(--site-fixed-header-height);
+  }
+
   .header[data-tone="light"] {
-    background: #fbfaf7;
+    background: var(--paper);
     box-shadow: none;
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
@@ -394,7 +374,7 @@
 
   .headerInner {
     width: min(100% - 32px, 1240px);
-    min-height: 46px;
+    min-height: var(--site-mobile-header-row, 46px);
   }
   .brand { font-size: 23px; }
   .brandLockup { gap: 12px; }

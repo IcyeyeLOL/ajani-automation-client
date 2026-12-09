@@ -41,29 +41,6 @@ export const viewport: Viewport = {
   themeColor: "#fbfaf7",
 };
 
-const proofFacts = [
-  {
-    value: "5 examples",
-    label: "of named client work",
-    note: "Three client videos and two named projects",
-  },
-  {
-    value: "7–10 days",
-    label: "target first-build window",
-    note: "Final commitment belongs in the written project order",
-  },
-  {
-    value: "5 platforms",
-    label: "named integration experience",
-    note: "Plus custom APIs and webhooks",
-  },
-  {
-    value: "Human approval",
-    label: "before build handoff",
-    note: "The client reviews and changes the proposed route",
-  },
-] as const;
-
 const stages = [
   {
     when: "Now",
@@ -124,24 +101,6 @@ export default function Home() {
             <Reveal as="aside" className={styles.heroVisual} delay={120}>
               <SystemAnimation />
             </Reveal>
-          </div>
-        </section>
-
-        <section aria-labelledby="proof-rail-title" className={styles.proofBand}>
-          <div className={styles.proofBandInner}>
-            <header>
-              <p className={styles.label}>Client work and delivery</p>
-              <h2 id="proof-rail-title">Proof you can inspect.</h2>
-            </header>
-            <dl>
-              {proofFacts.map((fact) => (
-                <div key={fact.value}>
-                  <dt>{fact.value}</dt>
-                  <dd>{fact.label}</dd>
-                  <small>{fact.note}</small>
-                </div>
-              ))}
-            </dl>
           </div>
         </section>
 

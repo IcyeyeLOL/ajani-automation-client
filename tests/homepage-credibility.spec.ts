@@ -17,9 +17,8 @@ test("credibility homepage exposes proof, process, and honest prelaunch states",
   await expect(page.getByRole("heading", { level: 1, name: "AI workflow systems for service businesses." })).toBeVisible();
   await expect(page.locator("[data-hero-carousel='true']")).toBeVisible();
   await expect(page.getByRole("button", { name: "Play Karol's client testimonial video" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Proof you can inspect." })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Proof you can inspect." }).locator("xpath=ancestor::section[1]"))
-    .toContainText("5 examples");
+  await expect(page.getByRole("heading", { name: "Proof you can inspect." })).toHaveCount(0);
+  await expect(page.getByText("Client work and delivery", { exact: true })).toHaveCount(0);
   await expect(page.locator("#client-work")).not.toContainText("Measured case");
   await expect(page.locator("#solutions")).toHaveCount(0);
   await expect(page.locator("#industries")).toHaveCount(0);
@@ -110,6 +109,11 @@ test("credibility homepage exposes proof, process, and honest prelaunch states",
   })).toBeLessThanOrEqual(3);
   const currentIndex = Number(await carousel.getAttribute("data-active-index"));
   const currentSlide = testimonialRail.locator(`[data-proof-slide-index="${currentIndex}"]`);
+  // Manual pause finishes its snap to the nearest card before holding still.
+  await expect.poll(() => currentSlide.evaluate((slide) => {
+    const transform = getComputedStyle(slide).transform;
+    return transform === "none" ? null : new DOMMatrixReadOnly(transform).m41;
+  })).toBe(0);
   const pausedLeft = (await currentSlide.boundingBox())!.x;
   await page.waitForTimeout(300);
   expect(Math.abs((await currentSlide.boundingBox())!.x - pausedLeft)).toBeLessThan(2);
@@ -207,6 +211,9 @@ test("credibility homepage and conventional navigation remain contained on mobil
 
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 844 });
+    await expect(page.getByRole("heading", { name: "Proof you can inspect." })).toHaveCount(0);
+    await expect(page.getByText("Client work and delivery", { exact: true })).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Ajani integrates with" })).toBeVisible();
     await page.locator("#client-work").scrollIntoViewIfNeeded();
     await expect(page.getByRole("heading", { name: "Client proof library. See the work move." })).toBeVisible();
     const carousel = page.getByRole("group", { name: "Client proof carousel" });

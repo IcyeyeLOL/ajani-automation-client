@@ -15,7 +15,7 @@ test("credibility-first homepage keeps supported navigation and section order", 
     name: "AI workflow systems for service businesses.",
   })).toBeVisible();
   for (const heading of [
-    "Proof you can inspect.",
+    "Ajani integrates with",
     "Client proof library. See the work move.",
     "You know the route before the build begins.",
     "The practical questions, answered plainly.",
@@ -45,6 +45,8 @@ test("credibility-first homepage keeps supported navigation and section order", 
     name: "AI workflow systems for service businesses.",
   }).locator("xpath=ancestor::section[1]");
   await expect(hero.locator('[data-hero-carousel="true"]')).toHaveCount(1);
+  expect(await hero.evaluate((section) => section.nextElementSibling?.getAttribute("aria-labelledby")))
+    .toBe("integration-marquee-title");
 
   const clientWork = page.locator("#client-work");
   await expect(clientWork.getByRole("button", { name: "Play Karol's client testimonial video" }))
@@ -229,7 +231,7 @@ test("homepage content remains visible if viewport observation is unavailable", 
 
   for (const heading of [
     "AI workflow systems for service businesses.",
-    "Proof you can inspect.",
+    "Ajani integrates with",
     "Client proof library. See the work move.",
     "You know the route before the build begins.",
     "The practical questions, answered plainly.",

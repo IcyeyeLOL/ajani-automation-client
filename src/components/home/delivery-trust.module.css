@@ -16,7 +16,7 @@
 }
 
 .faq {
-  scroll-margin-top: 92px;
+  scroll-margin-top: max(92px, var(--site-fixed-header-height, 0px));
   border-top: 1px solid var(--delivery-line);
   background:
     radial-gradient(circle at 87% 8%, rgba(237, 198, 160, .22), transparent 26%),

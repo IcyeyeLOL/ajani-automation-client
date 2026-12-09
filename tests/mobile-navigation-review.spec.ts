@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { waitForRouteEntrance } from "./helpers/route-entrance";
 
 async function readBackdropFilters(element: Locator) {
   return element.evaluate((node) => {
@@ -16,6 +17,38 @@ async function expectBackdropFilter(element: Locator, expected: string) {
   const filters = await readBackdropFilters(element);
   expect(filters.standard).toBe(expected);
   if (filters.webkitSupported) expect(filters.webkit).toBe(expected);
+}
+
+async function expectPinnedHomeHeader(header: Locator) {
+  await expect(header).toHaveCSS("position", "fixed");
+  await expectBackdropFilter(header, "none");
+  expect(await header.evaluate((node) => {
+    const { top, left, right } = node.getBoundingClientRect();
+    return {
+      spansViewport: top === 0 && left === 0 && right === document.documentElement.clientWidth,
+      coversStatusArea: node.contains(document.elementFromPoint(window.innerWidth / 2, 3)),
+    };
+  })).toEqual({ spansViewport: true, coversStatusArea: true });
+}
+
+async function expectSolidTopPaint(page: Page, safeAreaTop: number) {
+  const width = await page.evaluate(() => document.documentElement.clientWidth);
+  const xs = [2, Math.floor(width / 2), width - 3];
+  const ys = [2, Math.max(2, safeAreaTop - 2), safeAreaTop + 4];
+  const points = [...new Set(ys)].flatMap((y) => xs.map((x) => ({ x, y })));
+  const screenshot = await page.screenshot({ scale: "css" });
+  const colors = await page.evaluate(async ({ screenshot, points }) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${screenshot}`;
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const context = canvas.getContext("2d")!;
+    context.drawImage(image, 0, 0);
+    return points.map(({ x, y }) => Array.from(context.getImageData(x, y, 1, 1).data));
+  }, { screenshot: screenshot.toString("base64"), points });
+  expect(colors).toEqual(points.map(() => [251, 250, 247, 255]));
 }
 
 async function openNavigation(page: Page) {
@@ -83,6 +116,7 @@ test("mobile home header stays opaque over the client proof section", async ({ p
 
   const header = page.locator('header[data-variant="marketing"][data-tone="light"]');
   await expect(header).toHaveCount(1);
+  await waitForRouteEntrance(header);
   await expect(header).toHaveCSS("background-color", "rgb(251, 250, 247)");
   await expectBackdropFilter(header, "none");
 
@@ -111,6 +145,28 @@ test("mobile home header stays opaque over the client proof section", async ({ p
   expect(scrolledHeaderBounds?.height).toBeCloseTo(63, 1);
 });
 
+test("home header stays pinned and solid during the opening animation on a narrow phone", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto("/");
+
+  // Hold the opening near its first frame long enough to inspect the chrome.
+  await page.addStyleTag({
+    content: `
+      .route-transition, .route-transition::after, .route-transition main {
+        animation-duration: 30s !important;
+      }
+    `,
+  });
+
+  const header = page.getByRole("banner");
+  await expectPinnedHomeHeader(header);
+  await expectSolidTopPaint(page, 0);
+  await page.evaluate(() => window.scrollTo({ top: 300, behavior: "instant" }));
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+  await expectPinnedHomeHeader(header);
+  await expectSolidTopPaint(page, 0);
+});
+
 test("homepage fills iPhone safe areas in portrait and landscape", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
@@ -124,70 +180,65 @@ test("homepage fills iPhone safe areas in portrait and landscape", async ({ page
   const headerInner = header.locator(":scope > div").first();
   const safeAreaOverride = await page.addStyleTag({
     content: `
-      html { --site-status-area-height: 47px; }
       body div:has(> header[data-safe-area="cover"]) {
         --site-safe-area-top: 47px;
         --site-safe-area-right: 0px;
         --site-safe-area-bottom: 34px;
         --site-safe-area-left: 0px;
       }
+      main > :first-child { background-color: #0063f7 !important; }
     `,
   });
 
+  await expectPinnedHomeHeader(header);
   const initialHeader = await header.boundingBox();
   const initialInner = await headerInner.boundingBox();
   expect(initialHeader?.height).toBeCloseTo(110, 0);
   expect((initialInner?.y ?? 0) - (initialHeader?.y ?? 0)).toBeCloseTo(55, 0);
 
-  const root = page.locator("html");
-  const statusAreaPaint = await root.evaluate((node) => {
-    const style = getComputedStyle(node, "::before");
-    return { background: style.backgroundColor, height: style.height, position: style.position };
-  });
-  expect(statusAreaPaint).toEqual({
-    background: "rgb(251, 250, 247)",
-    height: "47px",
-    position: "fixed",
-  });
-
-  const skipLink = page.getByRole("link", { name: "Skip to main content" });
-  const hiddenSkipLink = await skipLink.boundingBox();
-  expect((hiddenSkipLink?.y ?? 0) + (hiddenSkipLink?.height ?? 0)).toBeLessThanOrEqual(0);
-  await skipLink.evaluate((node) => {
-    (node as HTMLElement).focus();
-  });
-  await expect.poll(async () => (await skipLink.boundingBox())?.y).toBeCloseTo(55, 0);
+  await expectSolidTopPaint(page, 47);
 
   const footerInner = page.locator("footer > div").first();
   await expect(footerInner).toHaveCSS("padding-bottom", "58px");
 
-  await page.evaluate(() => window.scrollTo({ top: 900, behavior: "instant" }));
+  await page.evaluate(() => window.scrollTo({ top: 160, behavior: "instant" }));
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+  await expectPinnedHomeHeader(header);
   const scrolledHeader = await header.boundingBox();
-  await expect(header).toHaveCSS("background-color", "rgb(251, 250, 247)");
-  expect(Math.abs(scrolledHeader?.y ?? Number.POSITIVE_INFINITY)).toBeLessThanOrEqual(1);
   expect(scrolledHeader?.height).toBeCloseTo(110, 0);
+  await expectSolidTopPaint(page, 47);
+
+  const skipLink = page.getByRole("link", { name: "Skip to main content" });
+  const hiddenSkipLink = (await skipLink.boundingBox())!;
+  expect(hiddenSkipLink.y + hiddenSkipLink.height).toBeLessThanOrEqual(0);
+  await skipLink.focus();
+  await expect.poll(async () => (await skipLink.boundingBox())?.y).toBeCloseTo(55, 0);
+  await skipLink.press("Enter");
+  await expect(page).toHaveURL(/\/#main-content$/);
+  const main = page.getByRole("main");
+  await expect(main).toBeFocused();
+  await expect.poll(async () => (await main.boundingBox())?.y).toBeGreaterThanOrEqual(110);
 
   await page.setViewportSize({ width: 844, height: 390 });
   await safeAreaOverride.evaluate((node) => {
     node.textContent = `
-      html { --site-status-area-height: 0px; }
       body div:has(> header[data-safe-area="cover"]) {
         --site-safe-area-top: 0px;
         --site-safe-area-right: 47px;
         --site-safe-area-bottom: 21px;
         --site-safe-area-left: 47px;
       }
+      main > :first-child { background-color: #0063f7 !important; }
     `;
   });
 
+  await expectPinnedHomeHeader(header);
   const landscapeHeader = await header.boundingBox();
   const landscapeInner = await headerInner.boundingBox();
   expect(landscapeHeader?.height).toBeCloseTo(63, 0);
   expect(landscapeInner?.x).toBeGreaterThanOrEqual(47);
   expect((landscapeInner?.x ?? 0) + (landscapeInner?.width ?? 0)).toBeLessThanOrEqual(844 - 47);
-  await expect(header).toHaveCSS("background-color", "rgb(251, 250, 247)");
-  await expectBackdropFilter(header, "none");
-  expect(await root.evaluate((node) => getComputedStyle(node, "::before").height)).toBe("1px");
+  await expectSolidTopPaint(page, 0);
 });
 
 test("homepage safe-area metadata and paint restore after mobile navigation", async ({ page }) => {
@@ -196,6 +247,7 @@ test("homepage safe-area metadata and paint restore after mobile navigation", as
 
   const homeHeader = page.locator('header[data-variant="marketing"][data-tone="light"]');
   await expect(homeHeader).toBeVisible();
+  await expectPinnedHomeHeader(homeHeader);
   await expect(homeHeader).toHaveAttribute("data-safe-area", "cover");
   await expect(page.locator('meta[name="viewport"]')).toHaveAttribute("content", /viewport-fit=cover/);
 
@@ -209,10 +261,24 @@ test("homepage safe-area metadata and paint restore after mobile navigation", as
 
   await page.goBack();
   await expect(page).toHaveURL(/\/$/);
-  await expect(homeHeader).toBeVisible();
+  await expectPinnedHomeHeader(homeHeader);
+  await expectSolidTopPaint(page, 0);
   await expect(homeHeader).toHaveAttribute("data-safe-area", "cover");
   await expect(page.locator('meta[name="viewport"]')).toHaveAttribute("content", /viewport-fit=cover/);
   await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute("content", "#fbfaf7");
+});
+
+test("direct client work links land below the pinned home header", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/#client-work");
+
+  const header = page.getByRole("banner");
+  const heading = page.getByRole("heading", { name: /Client proof library/ });
+  await expectPinnedHomeHeader(header);
+  await expect(heading).toBeInViewport();
+  const headerBounds = (await header.boundingBox())!;
+  await expect.poll(async () => (await heading.boundingBox())?.y)
+    .toBeGreaterThanOrEqual(headerBounds.y + headerBounds.height);
 });
 
 test("homepage header stays opaque through iPhone landscape widths", async ({ page }) => {
