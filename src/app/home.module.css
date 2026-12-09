@@ -20,17 +20,34 @@
 }
 
 @media (max-width: 1120px) {
+  /* Keep the document still so iOS Safari cannot composite scrolling content
+     behind its status bar. The scrollport begins below the fixed header. */
+  :global(html):has(.scrollport),
+  :global(body):has(.scrollport) {
+    height: 100dvh;
+    min-height: 0;
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+
+  :global(.route-transition):has(.scrollport) { min-height: 0; }
+
   .shell {
     --site-mobile-header-row: 46px;
     --site-mobile-header-padding: 8px;
     --site-fixed-header-height: calc(var(--site-safe-area-top) + var(--site-mobile-header-row) + 2 * var(--site-mobile-header-padding) + 1px);
+    height: 100dvh;
+    min-height: 0;
     padding-top: var(--site-fixed-header-height);
     overflow: visible;
+    background-clip: content-box;
   }
 
-  .shell > main {
-    overflow: clip;
-    scroll-margin-top: var(--site-fixed-header-height);
+  .scrollport {
+    position: relative;
+    height: 100%;
+    overflow: hidden auto;
+    overscroll-behavior: none;
   }
 }
 
@@ -429,7 +446,7 @@
   width: var(--shell-width);
   margin: 0 auto;
   padding: 92px 0;
-  scroll-margin-top: max(82px, var(--site-fixed-header-height, 0px));
+  scroll-margin-top: 82px;
 }
 
 .sectionHead {

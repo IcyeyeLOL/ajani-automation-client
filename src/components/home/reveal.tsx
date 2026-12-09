@@ -16,7 +16,7 @@ function removeReveal(element: HTMLElement) {
   if (pendingReveals.size === 0) {
     revealObserver?.disconnect();
     revealObserver = null;
-    window.removeEventListener("scroll", scheduleSkippedRevealCheck);
+    window.removeEventListener("scroll", scheduleSkippedRevealCheck, true);
     revealScrollListening = false;
     if (revealScrollFrame) cancelAnimationFrame(revealScrollFrame);
     revealScrollFrame = 0;
@@ -37,7 +37,13 @@ function checkSkippedReveals() {
   }
 }
 
-function scheduleSkippedRevealCheck() {
+function scheduleSkippedRevealCheck(event: Event) {
+  const target = event.target;
+  if (
+    target !== window
+    && target !== document
+    && !(target instanceof HTMLElement && target.hasAttribute("data-home-scroll"))
+  ) return;
   if (!revealScrollFrame) revealScrollFrame = requestAnimationFrame(checkSkippedReveals);
 }
 
@@ -55,7 +61,7 @@ function observeReveal(element: HTMLElement, show: () => void) {
 
   revealObserver.observe(element);
   if (!revealScrollListening) {
-    window.addEventListener("scroll", scheduleSkippedRevealCheck, { passive: true });
+    window.addEventListener("scroll", scheduleSkippedRevealCheck, { capture: true, passive: true });
     revealScrollListening = true;
   }
 

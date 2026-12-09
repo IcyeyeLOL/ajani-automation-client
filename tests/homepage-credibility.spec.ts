@@ -185,7 +185,6 @@ test("credibility homepage and conventional navigation remain contained on mobil
 
   await page.locator("#client-work").scrollIntoViewIfNeeded();
   await expect(page.getByRole("group", { name: "Client proof carousel" })).toHaveAttribute("data-carousel-state", "playing");
-  await page.evaluate(() => window.scrollTo(0, 0));
 
   await page.getByRole("button", { name: "Open navigation menu" }).click();
   const navigation = page.getByRole("navigation", { name: "Mobile navigation" });

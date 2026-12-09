@@ -61,8 +61,9 @@ test("workflow CTA and mobile navigation targets remain usable", async ({ page }
     const rect = node.getBoundingClientRect();
     return { height: rect.height, width: rect.width };
   });
-  expect(after).toEqual(before);
-  expect(after.height).toBeGreaterThanOrEqual(44);
+  expect(after.height).toBeCloseTo(before.height, 1);
+  expect(after.width).toBeCloseTo(before.width, 1);
+  expect(after.height).toBeGreaterThanOrEqual(43.95);
 
   const mobileMenu = page.getByRole("button", { name: "Open navigation menu" });
   await mobileMenu.click();

@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { forwardRef, type ComponentProps, type MouseEvent } from "react";
+import { getHomeScrollport, rememberHomeScrollPosition } from "@/components/site/home-scroll-restoration";
 
 type Props = Omit<ComponentProps<typeof Link>, "href"> & { href: string };
 
@@ -11,16 +12,25 @@ function moveToSection(target: HTMLElement) {
   cancelActiveScroll?.();
 
   const root = document.documentElement;
-  const start = window.scrollY;
+  const scrollport = getHomeScrollport(target);
+  const start = scrollport?.scrollTop ?? window.scrollY;
+  const scrollportTop = scrollport ? scrollport.getBoundingClientRect().top + scrollport.clientTop : 0;
   const margin = Number.parseFloat(window.getComputedStyle(target).scrollMarginTop) || 0;
-  const destination = Math.max(0, target.getBoundingClientRect().top + start - margin);
-  const focusTarget = () => {
+  const destination = Math.max(0, target.getBoundingClientRect().top - scrollportTop + start - margin);
+  const scroller = scrollport ?? window;
+  const focus = () => {
+    if (!target.isConnected) return;
     if (!target.hasAttribute("tabindex")) target.tabIndex = -1;
     target.focus({ preventScroll: true });
   };
+  const focusTarget = () => {
+    // Let the mobile menu release its focus trap before moving into the page.
+    if (scrollport) requestAnimationFrame(focus);
+    else focus();
+  };
 
   if (window.matchMedia("(prefers-reduced-motion: reduce)").matches || root.dataset.motion !== "full") {
-    window.scrollTo({ top: destination, behavior: "instant" });
+    scroller.scrollTo({ top: destination, behavior: "instant" });
     focusTarget();
     return;
   }
@@ -64,7 +74,7 @@ function moveToSection(target: HTMLElement) {
     if (startedAt === null) startedAt = now;
     const progress = Math.min((now - startedAt) / duration, 1);
     const eased = progress < .5 ? 4 * progress ** 3 : 1 - (-2 * progress + 2) ** 3 / 2;
-    window.scrollTo({ top: start + distance * eased, behavior: "instant" });
+    scroller.scrollTo({ top: start + distance * eased, behavior: "instant" });
     if (progress < 1) frame = requestAnimationFrame(tick);
     else finish(true);
   };
@@ -83,7 +93,11 @@ export const SmoothSectionLink = forwardRef<HTMLAnchorElement, Props>(function S
     const target = document.getElementById(href.slice(2));
     if (!target) return;
     event.preventDefault();
-    if (window.location.hash !== `#${target.id}`) window.history.pushState(null, "", href);
+    if (window.location.hash !== `#${target.id}`) {
+      const scrollport = getHomeScrollport(target);
+      if (scrollport) rememberHomeScrollPosition(scrollport);
+      window.history.pushState(null, "", href);
+    }
     moveToSection(target);
   };
 

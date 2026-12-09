@@ -245,7 +245,6 @@ test("homepage remains contained at narrow mobile widths", async ({ page }) => {
   await page.goto("/");
   await page.locator("#client-work").scrollIntoViewIfNeeded();
   await expect(page.getByRole("group", { name: "Client proof carousel" })).toHaveAttribute("data-carousel-state", "playing");
-  await page.evaluate(() => window.scrollTo(0, 0));
 
   await page.getByRole("button", { name: "Open navigation menu" }).click();
   const mobileNavigation = page.getByRole("navigation", { name: "Mobile navigation" });

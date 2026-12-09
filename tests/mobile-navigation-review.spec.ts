@@ -31,12 +31,12 @@ async function expectPinnedHomeHeader(header: Locator) {
   })).toEqual({ spansViewport: true, coversStatusArea: true });
 }
 
-async function expectSolidTopPaint(page: Page, safeAreaTop: number) {
+async function expectSolidTopPaint(page: Page, safeAreaTop: number, path?: string) {
   const width = await page.evaluate(() => document.documentElement.clientWidth);
   const xs = [2, Math.floor(width / 2), width - 3];
   const ys = [2, Math.max(2, safeAreaTop - 2), safeAreaTop + 4];
   const points = [...new Set(ys)].flatMap((y) => xs.map((x) => ({ x, y })));
-  const screenshot = await page.screenshot({ scale: "css" });
+  const screenshot = await page.screenshot({ scale: "css", path });
   const colors = await page.evaluate(async ({ screenshot, points }) => {
     const image = new Image();
     image.src = `data:image/png;base64,${screenshot}`;
@@ -124,10 +124,16 @@ test("mobile home header stays opaque over the client proof section", async ({ p
   expect(initialBounds?.height).toBeCloseTo(63, 1);
 
   const proof = page.locator("#client-work");
+  const homeScroll = page.locator("[data-home-scroll]");
   await proof.evaluate((section) => {
-    window.scrollTo({ top: window.scrollY + section.getBoundingClientRect().top, behavior: "instant" });
+    const scroller = section.closest("[data-home-scroll]")!;
+    scroller.scrollTo({
+      top: scroller.scrollTop + section.getBoundingClientRect().top - scroller.getBoundingClientRect().top,
+      behavior: "instant",
+    });
   });
 
+  await expect.poll(() => homeScroll.evaluate((scroller) => scroller.scrollTop)).toBeGreaterThan(0);
   const scrollState = await page.evaluate(() => ({
     overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
     scrollY: window.scrollY,
@@ -135,10 +141,10 @@ test("mobile home header stays opaque over the client proof section", async ({ p
   const scrolledHeaderBounds = await header.boundingBox();
   const proofBounds = await proof.boundingBox();
 
-  expect(scrollState.scrollY).toBeGreaterThan(0);
+  expect(scrollState.scrollY).toBe(0);
   expect(scrollState.overflow).toBeLessThanOrEqual(1);
   expect(Math.abs(scrolledHeaderBounds?.y ?? Number.POSITIVE_INFINITY)).toBeLessThanOrEqual(1);
-  expect(proofBounds?.y).toBeLessThanOrEqual(scrolledHeaderBounds?.height ?? 0);
+  expect(proofBounds?.y).toBeCloseTo(scrolledHeaderBounds!.height, 0);
   expect((proofBounds?.y ?? 0) + (proofBounds?.height ?? 0)).toBeGreaterThan(0);
   await expect(header).toHaveCSS("background-color", "rgb(251, 250, 247)");
   await expectBackdropFilter(header, "none");
@@ -161,8 +167,10 @@ test("home header stays pinned and solid during the opening animation on a narro
   const header = page.getByRole("banner");
   await expectPinnedHomeHeader(header);
   await expectSolidTopPaint(page, 0);
-  await page.evaluate(() => window.scrollTo({ top: 300, behavior: "instant" }));
-  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+  const homeScroll = page.locator("[data-home-scroll]");
+  await homeScroll.evaluate((scroller) => scroller.scrollTo({ top: 300, behavior: "instant" }));
+  await expect.poll(() => homeScroll.evaluate((scroller) => scroller.scrollTop)).toBeGreaterThan(0);
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
   await expectPinnedHomeHeader(header);
   await expectSolidTopPaint(page, 0);
 });
@@ -201,8 +209,10 @@ test("homepage fills iPhone safe areas in portrait and landscape", async ({ page
   const footerInner = page.locator("footer > div").first();
   await expect(footerInner).toHaveCSS("padding-bottom", "58px");
 
-  await page.evaluate(() => window.scrollTo({ top: 160, behavior: "instant" }));
-  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+  const homeScroll = page.locator("[data-home-scroll]");
+  await homeScroll.evaluate((scroller) => scroller.scrollTo({ top: 160, behavior: "instant" }));
+  await expect.poll(() => homeScroll.evaluate((scroller) => scroller.scrollTop)).toBe(160);
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
   await expectPinnedHomeHeader(header);
   const scrolledHeader = await header.boundingBox();
   expect(scrolledHeader?.height).toBeCloseTo(110, 0);
@@ -217,6 +227,7 @@ test("homepage fills iPhone safe areas in portrait and landscape", async ({ page
   await expect(page).toHaveURL(/\/#main-content$/);
   const main = page.getByRole("main");
   await expect(main).toBeFocused();
+  await expect.poll(() => homeScroll.evaluate((scroller) => scroller.scrollTop)).toBe(0);
   await expect.poll(async () => (await main.boundingBox())?.y).toBeGreaterThanOrEqual(110);
 
   await page.setViewportSize({ width: 844, height: 390 });
@@ -239,6 +250,66 @@ test("homepage fills iPhone safe areas in portrait and landscape", async ({ page
   expect(landscapeInner?.x).toBeGreaterThanOrEqual(47);
   expect((landscapeInner?.x ?? 0) + (landscapeInner?.width ?? 0)).toBeLessThanOrEqual(844 - 47);
   await expectSolidTopPaint(page, 0);
+});
+
+test("the scrolling homepage cannot paint behind the status area", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+
+  const header = page.getByRole("banner");
+  const homeScroll = page.locator("[data-home-scroll]");
+  await waitForRouteEntrance(header);
+  await page.addStyleTag({
+    content: `
+      body div:has(> header[data-safe-area="cover"]) { --site-safe-area-top: 47px; }
+      main > :first-child { background: #0063f7 !important; }
+    `,
+  });
+  await expectPinnedHomeHeader(header);
+  await expect(homeScroll).toHaveCSS("overflow-y", /^(auto|scroll)$/);
+  const headerBounds = (await header.boundingBox())!;
+  expect((await homeScroll.boundingBox())!.y).toBeCloseTo(headerBounds.y + headerBounds.height, 0);
+  await homeScroll.evaluate((scroller) => scroller.scrollTo({ top: 160, behavior: "instant" }));
+  await expect.poll(() => homeScroll.evaluate((scroller) => scroller.scrollTop)).toBe(160);
+  await page.evaluate(() => window.scrollTo({ top: 160, behavior: "instant" }));
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+
+  const visibleHeaderPath = testInfo.outputPath("opaque-mobile-header.png");
+  await expectSolidTopPaint(page, 47, visibleHeaderPath);
+  await testInfo.attach("opaque-mobile-header", { path: visibleHeaderPath });
+
+  // Verify that the opaque header isn't just concealing content scrolling behind it.
+  // Safari's native status bar is separate from a Playwright page screenshot.
+  await header.evaluate((node) => { node.style.visibility = "hidden"; });
+  const hero = page.locator("main > :first-child");
+  expect((await hero.boundingBox())!.y).toBeLessThan(0);
+  expect(await hero.evaluate((section, contentTop) =>
+    section.contains(document.elementFromPoint(8, contentTop + 8)), headerBounds.height)).toBe(true);
+  const clippedContentPath = testInfo.outputPath("scroll-clip-with-header-hidden.png");
+  await expectSolidTopPaint(page, 47, clippedContentPath);
+  await testInfo.attach("scroll-clip-with-header-hidden", { path: clippedContentPath });
+});
+
+test("keyboard and wheel input scroll the mobile content without moving the document", async ({ page, isMobile }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+
+  const main = page.getByRole("main");
+  const homeScroll = page.locator("[data-home-scroll]");
+  await main.focus();
+  await expect(main).toBeFocused();
+  await page.keyboard.press("PageDown");
+  await expect.poll(() => homeScroll.evaluate((scroller) => scroller.scrollTop)).toBeGreaterThan(100);
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+
+  // Playwright does not provide wheel input in mobile WebKit contexts.
+  if (!isMobile) {
+    await homeScroll.evaluate((scroller) => scroller.scrollTo({ top: 0, behavior: "instant" }));
+    await page.mouse.move(100, 400);
+    await page.mouse.wheel(0, 160);
+    await expect.poll(() => homeScroll.evaluate((scroller) => scroller.scrollTop)).toBeGreaterThan(100);
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  }
 });
 
 test("homepage safe-area metadata and paint restore after mobile navigation", async ({ page }) => {
@@ -277,6 +348,9 @@ test("direct client work links land below the pinned home header", async ({ page
   await expectPinnedHomeHeader(header);
   await expect(heading).toBeInViewport();
   const headerBounds = (await header.boundingBox())!;
+  const homeScroll = page.locator("[data-home-scroll]");
+  await expect.poll(() => homeScroll.evaluate((scroller) => scroller.scrollTop)).toBeGreaterThan(0);
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
   await expect.poll(async () => (await heading.boundingBox())?.y)
     .toBeGreaterThanOrEqual(headerBounds.y + headerBounds.height);
 });
@@ -296,6 +370,8 @@ test("homepage header stays opaque through iPhone landscape widths", async ({ pa
   await page.setViewportSize({ width: 1121, height: 844 });
   await expect(header).toHaveCSS("background-color", "rgba(251, 250, 247, 0.76)");
   await expectBackdropFilter(header, "blur(18px) saturate(1.1)");
+  await page.evaluate(() => window.scrollTo({ top: 160, behavior: "instant" }));
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(100);
 });
 
 test("mobile menu dismisses on desktop resize without leaving an invisible modal", async ({ page }) => {
@@ -332,9 +408,44 @@ test("mobile navigation remains operable when the device requests reduced motion
   const dialog = await openNavigation(page);
   await dialog.getByRole("link", { name: /Client work/ }).click();
   await expect(page).toHaveURL(/\/#client-work$/);
-  await expect(page.locator("#client-work")).toBeInViewport();
+  const clientWork = page.locator("#client-work");
+  await expect(clientWork).toBeInViewport();
+  await expect.poll(() => page.locator("[data-home-scroll]").evaluate((scroller) => scroller.scrollTop)).toBeGreaterThan(0);
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
   await expect(dialog).toHaveCount(0);
+  await expect(clientWork).toBeFocused();
   await expect(page.locator("body")).not.toHaveAttribute("data-scroll-locked");
+});
+
+test("mobile history restores the scroll position before and after a section link", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+
+  const homeScroll = page.locator("[data-home-scroll]");
+  await homeScroll.evaluate((scroller) => scroller.scrollTo({ top: 420, behavior: "instant" }));
+  await expect.poll(() => homeScroll.evaluate((scroller) => scroller.scrollTop)).toBe(420);
+  const navigation = await openNavigation(page);
+  await navigation.getByRole("link", { name: /Client work/ }).click();
+  await expect(page).toHaveURL(/\/#client-work$/);
+  await expect(navigation).toHaveCount(0);
+  await expect(page.locator("#client-work")).toBeFocused();
+  const sectionOffset = await homeScroll.evaluate((scroller) => scroller.scrollTop);
+  expect(sectionOffset).toBeGreaterThan(420);
+
+  await page.goBack();
+  await expect(page).toHaveURL(/\/$/);
+  await expect.poll(() => homeScroll.evaluate((scroller) => scroller.scrollTop)).toBe(420);
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+
+  await page.goForward();
+  await expect(page).toHaveURL(/\/#client-work$/);
+  await expect.poll(() => homeScroll.evaluate((scroller) => scroller.scrollTop)).toBeCloseTo(sectionOffset, 0);
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+
+  await page.reload();
+  await expect(page.getByRole("heading", { name: /Client proof library/ })).toBeInViewport();
+  await expect.poll(() => homeScroll.evaluate((scroller) => scroller.scrollTop)).toBeCloseTo(sectionOffset, 0);
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
 });
 
 test("record action hands off to account access without stacking navigation dialogs", async ({ page }) => {

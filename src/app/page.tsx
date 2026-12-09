@@ -7,6 +7,7 @@ import { SystemAnimation } from "@/components/home/system-animation";
 import { TestimonialPipeline } from "@/components/home/testimonial-pipeline";
 import { RecordNoteAction } from "@/components/record-note-action";
 import { SiteFoot, SiteTop } from "@/components/site/chrome";
+import { HomeScrollRestoration } from "@/components/site/home-scroll-restoration";
 import styles from "./home.module.css";
 
 const homepageTitle = "AI Workflow Systems for Service Businesses | Ajani Automation";
@@ -69,72 +70,75 @@ export default function Home() {
     <div className={styles.shell}>
       <SiteTop active="home" coverSafeArea tone="light" />
 
-      <main id="main-content" tabIndex={-1}>
-        <section className={styles.hero}>
-          <div className={styles.heroInner}>
-            <Reveal className={styles.heroCopy}>
-              <p className={styles.label}>AI workflow systems · built for service businesses</p>
-              <h1>
-                <span>AI workflow systems</span>
-                <em>for service businesses.</em>
-              </h1>
-              <p className={styles.heroLede}>
-                We map one costly process, connect the tools your team already uses, add human
-                approval points, and ship a documented production system.
-              </p>
-              <div className={styles.heroActions}>
-                <a
-                  className={styles.primaryCta}
-                  href="mailto:olakunleajani@ajaniautomation.com?subject=Workflow%20audit"
-                >
-                  Discuss a workflow <span aria-hidden="true">→</span>
-                </a>
-                <RecordNoteAction className={styles.secondaryCta}>
-                  Record a note <span aria-hidden="true">↗</span>
-                </RecordNoteAction>
+      <div className={styles.scrollport} data-home-scroll>
+        <HomeScrollRestoration />
+        <main id="main-content" tabIndex={-1}>
+          <section className={styles.hero}>
+            <div className={styles.heroInner}>
+              <Reveal className={styles.heroCopy}>
+                <p className={styles.label}>AI workflow systems · built for service businesses</p>
+                <h1>
+                  <span>AI workflow systems</span>
+                  <em>for service businesses.</em>
+                </h1>
+                <p className={styles.heroLede}>
+                  We map one costly process, connect the tools your team already uses, add human
+                  approval points, and ship a documented production system.
+                </p>
+                <div className={styles.heroActions}>
+                  <a
+                    className={styles.primaryCta}
+                    href="mailto:olakunleajani@ajaniautomation.com?subject=Workflow%20audit"
+                  >
+                    Discuss a workflow <span aria-hidden="true">→</span>
+                  </a>
+                  <RecordNoteAction className={styles.secondaryCta}>
+                    Record a note <span aria-hidden="true">↗</span>
+                  </RecordNoteAction>
+                </div>
+                <p className={styles.heroProof}>
+                  Scope before payment · human approval before build · direct access to the delivery team
+                </p>
+              </Reveal>
+
+              <Reveal as="aside" className={styles.heroVisual} delay={120}>
+                <SystemAnimation />
+              </Reveal>
+            </div>
+          </section>
+
+          <IntegrationMarquee />
+
+          <TestimonialPipeline />
+
+          <section className={`${styles.section} ${styles.processSection}`} id="process">
+            <Reveal className={styles.sectionHead}>
+              <div className={styles.headMain}>
+                <p className={styles.label}>Delivery process</p>
+                <h2 id="delivery-process-title">You know the route <em>before the build begins.</em></h2>
               </div>
-              <p className={styles.heroProof}>
-                Scope before payment · human approval before build · direct access to the delivery team
-              </p>
+              <div className={styles.headAside}>
+                <p>
+                  Submission is free and does not authorize a charge. Scope, price, support, ownership,
+                  and the committed timeline belong in the written project order.
+                </p>
+              </div>
             </Reveal>
+            <HowItWorksTimeline
+              labelledBy="delivery-process-title"
+              railClassName={styles.steps}
+              stages={stages}
+              stepClassName={styles.step}
+              stepIndexClassName={styles.stepIndex}
+              stepWhenClassName={styles.stepWhen}
+            />
+          </section>
 
-            <Reveal as="aside" className={styles.heroVisual} delay={120}>
-              <SystemAnimation />
-            </Reveal>
-          </div>
-        </section>
+          <DeliveryTrust />
+        </main>
 
-        <IntegrationMarquee />
-
-        <TestimonialPipeline />
-
-        <section className={`${styles.section} ${styles.processSection}`} id="process">
-          <Reveal className={styles.sectionHead}>
-            <div className={styles.headMain}>
-              <p className={styles.label}>Delivery process</p>
-              <h2 id="delivery-process-title">You know the route <em>before the build begins.</em></h2>
-            </div>
-            <div className={styles.headAside}>
-              <p>
-                Submission is free and does not authorize a charge. Scope, price, support, ownership,
-                and the committed timeline belong in the written project order.
-              </p>
-            </div>
-          </Reveal>
-          <HowItWorksTimeline
-            labelledBy="delivery-process-title"
-            railClassName={styles.steps}
-            stages={stages}
-            stepClassName={styles.step}
-            stepIndexClassName={styles.stepIndex}
-            stepWhenClassName={styles.stepWhen}
-          />
-        </section>
-
-        <DeliveryTrust />
-      </main>
-
-      <SiteFoot coverSafeArea />
+        <SiteFoot coverSafeArea />
+      </div>
     </div>
   );
 }

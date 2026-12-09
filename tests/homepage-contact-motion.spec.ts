@@ -64,11 +64,12 @@ test("desktop and mobile section links animate to the sticky-header offset", asy
   await page.evaluate(() => {
     document.documentElement.dataset.motion = "full";
     (window as typeof window & { scrollSamples: number[] }).scrollSamples = [];
-    const original = window.scrollTo.bind(window);
-    window.scrollTo = ((options: ScrollToOptions) => {
+    const scroller = document.querySelector<HTMLElement>("[data-home-scroll]")!;
+    const original = scroller.scrollTo.bind(scroller);
+    scroller.scrollTo = ((options: ScrollToOptions) => {
       (window as typeof window & { scrollSamples: number[] }).scrollSamples.push(options.top ?? 0);
       original(options);
-    }) as typeof window.scrollTo;
+    }) as typeof scroller.scrollTo;
   });
   await page.getByRole("button", { name: "Open navigation menu" }).click();
   await page.getByRole("navigation", { name: "Mobile navigation" }).getByRole("link", { name: "FAQ" }).click();
@@ -76,11 +77,14 @@ test("desktop and mobile section links animate to the sticky-header offset", asy
   await expect.poll(() => page.evaluate(() => document.activeElement?.id)).toBe("faq");
   const mobile = await page.evaluate(() => ({
     samples: (window as typeof window & { scrollSamples: number[] }).scrollSamples,
-    top: document.getElementById("faq")!.getBoundingClientRect().top,
+    top: document.getElementById("faq")!.getBoundingClientRect().top
+      - document.querySelector("[data-home-scroll]")!.getBoundingClientRect().top,
+    documentScroll: window.scrollY,
   }));
   expect(mobile.samples.some((position) => position > 0 && position < mobile.samples.at(-1)! - 100)).toBe(true);
   expect(mobile.top).toBeGreaterThanOrEqual(88);
   expect(mobile.top).toBeLessThanOrEqual(96);
+  expect(mobile.documentScroll).toBe(0);
 });
 
 test("reduced motion makes FAQ and section navigation immediate", async ({ page }) => {
