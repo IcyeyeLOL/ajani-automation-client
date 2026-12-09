@@ -11,16 +11,20 @@ function moveToSection(target: HTMLElement) {
   cancelActiveScroll?.();
 
   const root = document.documentElement;
-  const start = window.scrollY;
+  const homeScrollport = target.closest<HTMLElement>("[data-home-scroll]");
+  const scrollport = homeScrollport && getComputedStyle(homeScrollport).overflowY === "auto" ? homeScrollport : null;
+  const start = scrollport?.scrollTop ?? window.scrollY;
+  const scrollportTop = scrollport ? scrollport.getBoundingClientRect().top + scrollport.clientTop : 0;
   const margin = Number.parseFloat(window.getComputedStyle(target).scrollMarginTop) || 0;
-  const destination = Math.max(0, target.getBoundingClientRect().top + start - margin);
+  const destination = Math.max(0, target.getBoundingClientRect().top - scrollportTop + start - margin);
+  const scroller = scrollport ?? window;
   const focusTarget = () => {
     if (!target.hasAttribute("tabindex")) target.tabIndex = -1;
     target.focus({ preventScroll: true });
   };
 
   if (window.matchMedia("(prefers-reduced-motion: reduce)").matches || root.dataset.motion !== "full") {
-    window.scrollTo({ top: destination, behavior: "instant" });
+    scroller.scrollTo({ top: destination, behavior: "instant" });
     focusTarget();
     return;
   }
@@ -64,7 +68,7 @@ function moveToSection(target: HTMLElement) {
     if (startedAt === null) startedAt = now;
     const progress = Math.min((now - startedAt) / duration, 1);
     const eased = progress < .5 ? 4 * progress ** 3 : 1 - (-2 * progress + 2) ** 3 / 2;
-    window.scrollTo({ top: start + distance * eased, behavior: "instant" });
+    scroller.scrollTo({ top: start + distance * eased, behavior: "instant" });
     if (progress < 1) frame = requestAnimationFrame(tick);
     else finish(true);
   };

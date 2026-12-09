@@ -1,0 +1,88 @@
+name: Native iPhone Safari screenshots
+
+on:
+  push:
+    branches: [codex/mobile-safari-evidence]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  safari:
+    runs-on: macos-26
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: before
+            ref: 386a761ba8905e2aef5894aaa323ba5fc6167075
+          - label: after
+            ref: ${{ github.sha }}
+    env:
+      VERCEL_ENV: preview
+      NEXT_TELEMETRY_DISABLED: '1'
+      AGENT_DEVICE_SESSION: safari-evidence
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install application and simulator tooling
+        run: |
+          npm ci --no-audit --no-fund
+          npm install --global --no-audit --no-fund agent-device@0.21.47
+      - name: Build application
+        run: npm run build
+      - name: Capture native Safari at three scroll positions
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          npm run start -- --hostname 127.0.0.1 --port 3000 >"$RUNNER_TEMP/ajani-next.log" 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          curl --retry 15 --retry-connrefused --retry-delay 1 --max-time 6 -fsS http://127.0.0.1:3000/ -o "$RUNNER_TEMP/ajani-page.html"
+          grep -q 'Open navigation menu' "$RUNNER_TEMP/ajani-page.html"
+
+          sudo xcode-select --switch /Applications/Xcode_26.5.app/Contents/Developer
+          xcodebuild -version
+          xcrun simctl list runtimes
+          runtime=$(xcrun simctl list runtimes -j | jq -er '[.runtimes[] | select(.isAvailable and (.identifier | startswith("com.apple.CoreSimulator.SimRuntime.iOS-26-5")))][0].identifier')
+          device=$(xcrun simctl list devicetypes -j | jq -er '[.devicetypes[] | select(.name == "iPhone 17 Pro")][0].identifier')
+          udid=$(xcrun simctl create 'Safari capture iPhone' "$device" "$runtime")
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl ui "$udid" appearance light
+          xcrun simctl status_bar "$udid" override --time '09:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100
+
+          agent-device open com.apple.mobilesafari --platform ios --udid "$udid" --no-post-gesture-stabilization
+          xcrun simctl openurl "$udid" 'http://127.0.0.1:3000/'
+          if ! agent-device wait text 'Discuss a workflow' 10000; then
+            agent-device press 'label="Continue"' --timeout 5000 || true
+            xcrun simctl openurl "$udid" 'http://127.0.0.1:3000/'
+            agent-device wait text 'Discuss a workflow' 15000 || {
+              xcrun simctl io "$udid" screenshot evidence/00-unexpected-screen.png
+              exit 1
+            }
+          fi
+          xcrun simctl io "$udid" screenshot --mask=black evidence/01-page-top.png
+          agent-device swipe 210 690 210 385 --no-post-gesture-stabilization
+          sleep 2
+          xcrun simctl io "$udid" screenshot --mask=black evidence/02-first-swipe.png
+          agent-device swipe 210 685 210 310 --no-post-gesture-stabilization
+          sleep 2
+          xcrun simctl io "$udid" screenshot --mask=black evidence/03-second-swipe.png
+          agent-device swipe 210 685 210 265 --no-post-gesture-stabilization
+          sleep 2
+          xcrun simctl io "$udid" screenshot --mask=black evidence/04-deeper-scroll.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-safari-${{ matrix.label }}
+          path: evidence/*.png
+          retention-days: 7
