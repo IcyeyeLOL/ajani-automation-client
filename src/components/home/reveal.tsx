@@ -39,7 +39,11 @@ function checkSkippedReveals() {
 
 function scheduleSkippedRevealCheck(event: Event) {
   const target = event.target;
-  if (target !== window && target !== document && !(target instanceof HTMLElement && target.hasAttribute("data-home-scroll"))) return;
+  if (
+    target !== window
+    && target !== document
+    && !(target instanceof HTMLElement && target.hasAttribute("data-home-scroll"))
+  ) return;
   if (!revealScrollFrame) revealScrollFrame = requestAnimationFrame(checkSkippedReveals);
 }
 

@@ -12,15 +12,23 @@ function moveToSection(target: HTMLElement) {
 
   const root = document.documentElement;
   const homeScrollport = target.closest<HTMLElement>("[data-home-scroll]");
-  const scrollport = homeScrollport && getComputedStyle(homeScrollport).overflowY === "auto" ? homeScrollport : null;
+  const scrollport = homeScrollport && getComputedStyle(homeScrollport).overflowY === "auto"
+    ? homeScrollport
+    : null;
   const start = scrollport?.scrollTop ?? window.scrollY;
   const scrollportTop = scrollport ? scrollport.getBoundingClientRect().top + scrollport.clientTop : 0;
   const margin = Number.parseFloat(window.getComputedStyle(target).scrollMarginTop) || 0;
   const destination = Math.max(0, target.getBoundingClientRect().top - scrollportTop + start - margin);
   const scroller = scrollport ?? window;
-  const focusTarget = () => {
+  const focus = () => {
+    if (!target.isConnected) return;
     if (!target.hasAttribute("tabindex")) target.tabIndex = -1;
     target.focus({ preventScroll: true });
+  };
+  const focusTarget = () => {
+    // Let the mobile menu release its focus trap before moving into the page.
+    if (scrollport) requestAnimationFrame(focus);
+    else focus();
   };
 
   if (window.matchMedia("(prefers-reduced-motion: reduce)").matches || root.dataset.motion !== "full") {
