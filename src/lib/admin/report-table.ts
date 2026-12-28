@@ -13,9 +13,10 @@ import { storeValue } from "@/lib/admin/report-merge";
  * log. The AI agent or the owner answers; code copies or counts the exact
  * numbers. Values come back in the units people type: counts, hours, dollars.
  */
-export type TableValue = { metricKey: string; date: string; value: number; evidence: string };
+/** doubt: why this day's money may not have arrived. Such a number starts unticked. */
+export type TableValue = { metricKey: string; date: string; value: number; evidence: string; doubt?: string };
 export type TableNote = { item: string; reason: string };
-export type TableCell = { date: string; value: number; evidence: string };
+export type TableCell = { date: string; value: number; evidence: string; doubt?: string };
 export type TableQuestion = {
   id: string;
   group: string;
@@ -27,6 +28,8 @@ export type TableQuestion = {
   candidates: string[];
   reason: string;
   cells: TableCell[];
+  /** Text columns nothing here understands. If the numbers are money, one may say it never arrived, so those days start unticked. */
+  unread: string[];
 };
 export type TableCheck = { ok: boolean; text: string };
 export type TableGroup = {
@@ -55,6 +58,8 @@ export type TableLog = {
   from: string;
   to: string;
   columns: LogColumn[];
+  /** Headers of text columns the AI agent isn't shown the values of. One of them may say a payment never arrived. */
+  hidden: string[];
   /** Each row's date and cells by column id, people's details left out. Stays on the server. */
   data: Array<{ date: string; rawDate: string; cells: Record<string, string> }>;
 };
@@ -128,7 +133,31 @@ const PERSONAL_HEADERS = new Set([
 /** Columns that sort rows into kinds. Any other text may name a person or a business, so it is never handed on. */
 const CATEGORY_HEADER = /(?:^|_)(?:outcome|disposition|status|result|response|reply|answered|connected|booked|interest|interested|sentiment|stage|type|kind|category|format|source|channel|platform|network|medium|method|currency|plan|package|service|product|subreddit|direction|follow_up|topic|paid|state|collected|cleared|settled|received|showed|showed_up|show|attended|attendance)$/;
 /** Values that say whether something happened. They name no one, and hiding them could count unpaid money as cash. */
-const PLAIN_ANSWER = /^(?:y|n|yes|no|true|false|x|✓|✔|✗|paid|unpaid|not paid|partial|partly paid|pending|open|closed|won|lost|due|overdue|late|sent|draft|void|voided|cancell?ed|failed|declined|refunded|collected|uncollected|cleared|settled|received|completed?|done|showed|no[- ]show|attended)$/i;
+const PLAIN_ANSWER = /^(?:y|n|yes|no|true|false|x|✓|✔|✗|paid|unpaid|not paid|partial|partly paid|pending|open|closed|won|lost|due|overdue|late|sent|draft|void|voided|cancell?ed|failed|declined|refunded|collected|uncollected|cleared|settled|received|completed?|done|showed|no[- ]show|attended|outstanding|awaiting(?: payment)?|payment pending|pending payment|part paid|processing|processed|in progress|scheduled|invoiced|billed|deposited|succeeded|successful|on hold|disputed|bounced|reversed|owed|owing)$/i;
+/** Words for money that hasn't arrived, whatever the column is called. */
+const OWED_TEXT = /(?<!\b(?:no|nothing|none|never|not|longer) )\b(?:unpaid|not (?:yet )?(?:been )?(?:paid|received|settled|cleared|collected)|outstanding|awaiting|waiting|pending|chasing|overdue|past due|uncollected|owe[sd]?|owing|refund(?:ed)?|bounced|charge ?back|part(?:ly|ial(?:ly)?)? paid|part(?:ial)? payment|half paid|\d+ ?% paid|missed instal\w*|not (?:in )?yet|none yet|nobody yet|tbc)\b/i;
+/** "No" means unpaid only where the heading asks whether the money came: "Paid?", never "Payment plan" or "Refund received". */
+const ARRIVED_HEADER = /(?:^|_)(?:paid|paid_yet|paid_in_full|paid_up|payment_made|payment_in|payment_complete|payment_completed|payment_confirmed|received_payment|paid_already|already_paid|paid_so_far|did_they_pay|received|collected|cleared|settled|deposited|money_in)$/;
+/** Short headings where "No" can only be about the money. */
+const PAYMENT_HEADER = /^(?:payment|invoice|payment_status|invoice_status)$/;
+/** The day it was paid: a blank one means it hasn't been. */
+const PAID_DATE_HEADER = /^(?:date_paid|paid_date|paid_on|payment_date|date_received|received_on)$/;
+const OWED_HEADER = /(?:^|_)(?:unpaid|overdue|outstanding|owed|refunded|bounced)$/;
+const REFUND_HEADER = /refund|charge_?back|dispute/;
+/** Columns that describe a payment or the job without saying whether the money came. */
+const DESCRIPTIVE_HEADER = /(?:^|_)(?:method|type|number|no|plan|ads|issues?|processor|provider|terms|currency|project|service|product|package|category|country|city|closer|rep|setter|agent|platform|source|account|date|via|by|to|on|from)$/;
+/** Columns about a payment's state. Anything in them that doesn't clearly say "paid" needs a check. */
+const PAYMENT_STATE_HEADER = /(?:^|_)(?:status|state|stage|result|progress|paid|payment|payments|invoice|invoiced|deposit|deposited|money|money_in|bank|charge|charged|collected|cleared|settled|received)(?:_|$)/;
+const YES = /^(?:y|yes|true|x|✓|✔️?|✅)$/i;
+const NO = /^(?:n|no|false|✗|✘|❌)$/i;
+const PAID = /^(?:fully paid|cash collected|(?:paid|collected|deposited|received)\b(?!.*(?:half|\bpart(?:ly|ial\w*)?\b|%|only|deposit|balance|not|except|minus|later|soon|next|bounced|refund|pending|overdue|chasing|chased|dispute|fail|revers)).*)$/i;
+/** Values that can say the money arrived. "Done" may also mean the work is. */
+const SETTLED = /^(?:cleared|settled|completed?|done|processed|succeeded|successful|confirmed|full|in full|pif|final|ok)$/i;
+/** How a payment was made, its reference, date or amount: true of paid and unpaid money alike. */
+const PAYMENT_DETAIL = /^(?:stripe|paypal|zelle|venmo|cash ?app|square|wise|payoneer|apple pay|google pay|(?:credit |debit )?card|credit|debit|visa|mastercard|amex|cash|ach|wire|(?:bank|wire) transfer|transfer|bank|che(?:ck|que)|direct debit|[$€£+-]?[\d.,]+|(?:inv(?:oice)?|ref|no|#)?[\s.#-]*\d[\w-]*)$/i;
+const NOTE_HEADER = /(?:^|_)(?:notes?|description|details?|memo|comments?|remarks?|id|url|link)$/;
+/** A row's own words for a day without work. A table's column names never hold them. */
+const DAY_OFF = /^(?:off|day off|paused|holidays?|vacation|travel(?:l?ing)?|sick|break|no work|weekend)$/i;
 const LIST_HEADER = /^(?:outcome|disposition|status|result|call_status|call_outcome|call_result)$/;
 const EVENT_ID_HEADER = /^(?:call|transaction|payment|order)_id$/;
 const AMOUNT_HEADER = /^(?:amount|gross|net|price|paid|payment|amount_paid|payment_amount)$/;
@@ -524,6 +553,30 @@ function startsAnotherTable(row: string[], dateCell: string, afterBlank: boolean
   return afterBlank || (started && !numbers && filled.length >= 2);
 }
 
+/** "Paid (Yes/No)" asks the same as "Paid?". */
+const plainQuestion = (name: string) => name.replace(/_(?:yes|y)_(?:or_)?(?:no|n)$/, "");
+
+/** Whether a cell may say this row's money hasn't arrived. Unknown words about a payment count: a check beats a wrong number. */
+function mayBeOwed(header: string, raw: string, explicitOnly = false) {
+  const name = plainQuestion(header);
+  const value = raw.trim();
+  if (REFUND_HEADER.test(name)) return false;
+  if (OWED_HEADER.test(name) && YES.test(value)) return true;
+  if ((ARRIVED_HEADER.test(name) || PAYMENT_HEADER.test(name)) && NO.test(value)) return true;
+  if (YES.test(value) || NO.test(value)) return false;
+  if (OWED_TEXT.test(value)) return true;
+  if (explicitOnly || NOTE_HEADER.test(name) || DESCRIPTIVE_HEADER.test(name) || !PAYMENT_STATE_HEADER.test(name)) return false;
+  return !PAID.test(value) && !SETTLED.test(value) && !PAYMENT_DETAIL.test(value) && !parseDate(value, "mdy") && !parseDate(value, "dmy");
+}
+
+/** Whether a payment column says "paid" on some rows, so a blank one may mean it wasn't. */
+function marksPaid(header: string, cells: string[]) {
+  const name = plainQuestion(header);
+  if (PAID_DATE_HEADER.test(name)) return cells.some((cell) => !isBlank(cell));
+  return /(?:^|_)(?:paid|payment|invoice|deposit|received|collected|cleared|settled|did_they_pay)(?:_|$)/.test(name) && !NOTE_HEADER.test(name) && !DESCRIPTIVE_HEADER.test(name) && !REFUND_HEADER.test(name)
+    && cells.some((raw) => { const cell = raw.trim(); return PAID.test(cell) || SETTLED.test(cell) || ((ARRIVED_HEADER.test(name) || PAYMENT_HEADER.test(name)) && YES.test(cell)); });
+}
+
 /** A header row names people (a name, email or phone column), or a cell holds contact details. */
 function hasPersonalData(rows: string[][]) {
   return rows.some((row, index) => (index === 0 || isHeaderRow(row)) && row.some((cell) => PERSONAL_HEADERS.has(normalizeHeader(cell))))
@@ -534,7 +587,7 @@ function hasPersonalData(rows: string[][]) {
 // Reading.
 // ---------------------------------------------------------------------------
 
-type RowRecord = { date: string; rawDate: string; part: string | null; partIsTotal: boolean; timeZone: string | null; cells: Map<string, string> };
+type RowRecord = { date: string; rawDate: string; part: string | null; partIsTotal: boolean; timeZone: string | null; cells: Map<string, string>; owedBy: string | null };
 type ColumnSpec = { key: string; header: string; name: string };
 type GroupBuilder = TableGroup & { dates: Set<string>; zones: Set<string> };
 
@@ -583,7 +636,11 @@ export function readDailyTable(text: string, fileName: string, metrics: MetricDe
     let end = start + 1;
     let started = false;
     // Words between two days ("Weekend, off, off") are a remark when the days after them carry on in the same columns.
-    const dayOf = (cell: string) => parseDate(cell, "mdy") ?? parseDate(cell, "dmy");
+    // The whole column settles whether 01/12 is January or December; one cell can't.
+    let nextHeader = start + 1;
+    while (nextHeader < rows.length && !isHeaderRow(rows[nextHeader])) nextHeader += 1;
+    const written = roles.dateIndex < 0 ? null : dateOrder(rows.slice(start + 1, nextHeader).map((row) => row[roles.dateIndex] ?? ""));
+    const dayOf = (cell: string) => written === "dmy" ? parseDate(cell, "dmy") ?? parseDate(cell, "mdy") : parseDate(cell, "mdy") ?? parseDate(cell, "dmy");
     const seenDays: string[] = [];
     const numberColumns = new Set<number>();
     let remarksEnd = -1;
@@ -599,14 +656,17 @@ export function readDailyTable(text: string, fileName: string, metrics: MetricDe
           continue;
         }
         if (headingOf(row) || isHeaderRow(row) || DATE_HEADING.test(normalizeHeader(row[roles.dateIndex] ?? ""))) return false;
-        if (row.some((cell) => { const name = normalizeHeader(cell); return Boolean(name) && (catalog.loose.has(name) || catalog.exact.has(name) || names.includes(name)); })) return false;
+        if (!row.some((cell) => DAY_OFF.test(cell.trim())) && row.some((cell) => { const name = normalizeHeader(cell); return Boolean(name) && (catalog.loose.has(name) || catalog.exact.has(name) || names.includes(name)); })) return false;
       }
       if (next < rows.length) {
         const row = rows[next];
         const day = dayOf(row[roles.dateIndex] ?? "")!;
         const last = seenDays[seenDays.length - 1];
-        const rising = last >= seenDays[0];
-        if (day === last ? new Set(seenDays).size === seenDays.length : seenDays[0] !== last && day > last !== rising) return false;
+        const rising = seenDays.every((seen, index) => index === 0 || seen >= seenDays[index - 1]);
+        const falling = seenDays.every((seen, index) => index === 0 || seen <= seenDays[index - 1]);
+        if (day === last) { if (new Set(seenDays).size === seenDays.length) return false; }
+        // Days already out of order have no direction to keep, but a day seen before is another table's.
+        else if (rising !== falling ? (rising ? day < last : day > last) : !rising && seenDays.includes(day)) return false;
       }
       remarksEnd = next;
       return true;
@@ -646,7 +706,14 @@ export function readDailyTable(text: string, fileName: string, metrics: MetricDe
     const titleSources = [...new Set(near.flatMap((row) => sourcesIn(row.join(" "), TITLE_LABELS)))];
     // A list of platforms above one table picks none of them.
     const plainSources = new Set(titleRows.map(plainHeadingOf).filter((source) => source !== null));
-    const plain = plainSources.size === 1 ? [...plainSources][0] : null;
+    const only = plainSources.size === 1 ? [...plainSources][0] : null;
+    // "LinkedIn (Ajani Automation)" under "Instagram" is a second name on the list. A full sentence is only a remark.
+    const contested = only !== null && titleRows.some((row) => {
+      const text = row.join(" ").trim();
+      const named = sourcesIn(text, TITLE_LABELS);
+      return named.length > 0 && !named.includes(only) && (!/[.!?]$/.test(text) || /\b(?:inc|ltd|co|corp|llc)\.$/i.test(text));
+    });
+    const plain = contested ? null : only;
     const heading = plain ?? (titleSources.length === 1 ? titleSources[0] : null);
     const disputed = !plain && heading !== null && fileSource !== null && heading !== fileSource;
     previousEnd = end;
@@ -709,6 +776,24 @@ export function readDailyTable(text: string, fileName: string, metrics: MetricDe
     // The account's own name on a sheet of social numbers says nothing about people.
     const itemised = !dayTotals && (eventId || (named && names.some((name) => /^(?:outcome|disposition|status)$/.test(name))));
     const ignored = new Set([roles.dateIndex, ...periodIndexes, entityIndex, zoneIndex, partIndex, ...contentColumns].filter((index) => index >= 0));
+    /** Columns whose words may say whether a row's money arrived. */
+    const textColumns = names.flatMap((name, index) => !name || name === "day" || PERSONAL_HEADERS.has(name) || contentColumns.includes(index) || periodIndexes.includes(index)
+      || [roles.dateIndex, entityIndex, zoneIndex, partIndex, ...(long ? [roles.metricIndex, roles.valueIndex] : [])].includes(index) ? [] : [index]);
+    /** Payment columns that say "paid" on some rows: a blank there may mean it wasn't. */
+    const answered = new Set(textColumns.filter((index) => marksPaid(names[index], body.map((row) => row[index] ?? ""))));
+    /** The heading that may say this row's money hasn't arrived. */
+    const owedBy = (row: string[]) => {
+      const index = textColumns.find((at) => isBlank(row[at]) ? answered.has(at) : mayBeOwed(names[at], row[at]));
+      return index === undefined ? null : header[index].trim();
+    };
+    /** Text the AI agent never sees. Notes count only when they mention money still owed. */
+    const unseen = long ? [] : textColumns.flatMap((index) => {
+      const cells = body.map((row) => (row[index] ?? "").trim()).filter((raw) => !isBlank(raw));
+      const described = NOTE_HEADER.test(names[index]) || DESCRIPTIVE_HEADER.test(plainQuestion(names[index]));
+      if (described ? !cells.some((raw) => OWED_TEXT.test(raw)) : cells.every((raw) => !/[a-z]/i.test(raw) || YES.test(raw) || NO.test(raw) || PAID.test(raw) || SETTLED.test(raw) || PAYMENT_DETAIL.test(raw))) return [];
+      const unclear = !described && cells.some((raw) => /[a-z]/i.test(raw) && ![YES, NO, PAID, SETTLED, PAYMENT_DETAIL].some((known) => known.test(raw)) && !mayBeOwed(names[index], raw));
+      return [{ key: `${tables}:c${index}`, header: header[index].trim(), unclear }];
+    });
     names.forEach((name, index) => {
       if (!name || name === "day" || PERSONAL_HEADERS.has(name) || /(^|_)(id|url|link|notes?)$/.test(name) || body.some((row) => looksPersonal(row[index] ?? ""))) ignored.add(index);
       if (ignored.has(index)) return;
@@ -805,7 +890,7 @@ export function readDailyTable(text: string, fileName: string, metrics: MetricDe
       const part = partIndex >= 0 ? row[partIndex]?.trim() || null : null;
       const record: RowRecord = {
         date, rawDate: rawDate.trim(), part, partIsTotal: part !== null && TOTAL_WORDS.has(normalizeHeader(part)),
-        timeZone: zoneIndex >= 0 ? row[zoneIndex]?.trim() || null : null, cells,
+        timeZone: zoneIndex >= 0 ? row[zoneIndex]?.trim() || null : null, cells, owedBy: owedBy(row),
       };
       const id = source ?? "unnamed";
       const entry = blockGroups.get(id) ?? { group: groupFor(source, decidedBy), records: [] };
@@ -829,7 +914,7 @@ export function readDailyTable(text: string, fileName: string, metrics: MetricDe
 
     for (const { group, records } of blockGroups.values()) {
       readGroup({
-        group, records, columns: long ? longColumns(records) : columns, long, itemised, named: named || eventId, split, partIndex, catalog, values, notUsed, questions, logs,
+        group, records, columns: long ? longColumns(records) : columns, long, itemised, named: named || eventId, unseen, split, partIndex, catalog, values, notUsed, questions, logs,
         multiGroup: blockGroups.size > 1 || groups.size > 1, tableIndex: tables,
       });
     }
@@ -865,6 +950,8 @@ type GroupContext = {
   itemised: boolean;
   /** Rows name people, so equal numbers on one day are different events. */
   named: boolean;
+  /** Text columns by key, for telling the AI agent which of them it wasn't shown. */
+  unseen: Array<{ key: string; header: string; /** Some of it is neither understood nor caught as money still owed. */ unclear: boolean }>;
   /** Columns with several rows on one day in a table split by platform. */
   split: ReadonlyMap<string, Split>;
   partIndex: number;
@@ -906,7 +993,8 @@ function readGroup(context: GroupContext) {
       });
       return;
     }
-    context.records = [...byDate.values()].map(([record]) => record);
+    // Copies of a day agree on its numbers; a warning on any of them stays.
+    context.records = [...byDate.values()].map((list) => ({ ...list[0], owedBy: list.find((record) => record.owedBy)?.owedBy ?? null }));
   }
   const rows = context.records;
 
@@ -938,10 +1026,20 @@ function readGroup(context: GroupContext) {
   }
   const source = group.source;
 
-  type Day = { value: number; evidence: string };
+  type Day = { value: number; evidence: string; doubt?: string };
   const evidenceFor = (record: RowRecord, header: string) => long
     ? `${group.decidedBy === "platform column" ? `${group.label} row` : "Row"} ${record.rawDate}, "${header}"`
     : `${group.decidedBy === "platform column" ? `${group.label} row` : "Row"} ${record.rawDate}, column "${header}"`;
+  /** The day's doubt when one of its rows has money on it that may not have arrived. */
+  const owedDoubt = (column: ColumnSpec, list: RowRecord[]) => {
+    const row = list.find((record) => record.owedBy && Number(parseNumber(record.cells.get(column.key) ?? "")) > 0);
+    return row ? { doubt: `"${row.owedBy!.slice(0, 60)}" may say this money hasn't arrived. Tick it only if it was paid.` } : {};
+  };
+  const withDoubts = (column: ColumnSpec, days: Map<string, Day>) => {
+    const byDate = Map.groupBy(rows, (record) => record.date);
+    for (const [date, day] of days) days.set(date, { ...day, ...owedDoubt(column, byDate.get(date) ?? []) });
+    return days;
+  };
   /** One number per day from a column's cells; rows that disagree on a day leave it out. */
   const daily = (column: ColumnSpec, summable: boolean, unit?: MetricUnit, runningTotal = false) => {
     const byDate = new Map<string, RowRecord[]>();
@@ -1034,6 +1132,7 @@ function readGroup(context: GroupContext) {
       const summable = partIndex >= 0 && definition.aggregation === "sum" && !PLATFORMS.has(definition.source);
       const days = settle(column, definition.label, daily(column, summable, definition.unit, definition.aggregation === "last"));
       if (!days) continue;
+      if (definition.source === "revenue" && definition.aggregation === "sum") withDoubts(column, days);
       if (!fills(column, meaning.key)) {
         for (const date of context.split.get(column.key)!.dates) {
           if (days.delete(date)) notUsed.push({ item: tag(`${definition.label} on ${date}`), reason: SPLIT_REASON });
@@ -1081,7 +1180,7 @@ function readGroup(context: GroupContext) {
       if (!days?.size) continue;
       questions.push({
         id: `${group.id}|${context.tableIndex}|${column.name}`, group: group.id, source, header: column.header, kind: "meaning",
-        candidates: choices, reason: meaning.reason, cells: [...days].map(([date, day]) => ({ date, ...day })).sort((a, b) => a.date.localeCompare(b.date)),
+        candidates: choices, reason: meaning.reason, unread: [], cells: [...days].map(([date, day]) => ({ date, ...day })).sort((a, b) => a.date.localeCompare(b.date)),
       });
       continue;
     }
@@ -1104,13 +1203,15 @@ function readGroup(context: GroupContext) {
       .filter((metric) => source === null ? true : metric.source === source || !PLATFORMS.has(metric.source))
       .map((metric) => metric.key).filter((key) => fills(column, key) && !total(key));
     const days = settle(column, `"${column.header}"`, daily(column, false));
+    if (days) withDoubts(column, days);
     if (!days?.size || !candidates.length) {
       if (days?.size) notUsed.push({ item: tag(`Column "${column.header}"`), reason: "Not a number these charts track" });
       continue;
     }
     questions.push({
       id: `${group.id}|${context.tableIndex}|${column.name}`, group: group.id, source, header: column.header, kind: "open",
-      candidates, reason: `The reader doesn't recognise "${column.header}".`, cells: [...days].map(([date, day]) => ({ date, ...day })).sort((a, b) => a.date.localeCompare(b.date)),
+      candidates, reason: `The reader doesn't recognise "${column.header}".`, unread: context.unseen.filter((item) => item.key !== column.key && item.unclear).map((item) => item.header),
+      cells: [...days].map(([date, day]) => ({ date, ...day })).sort((a, b) => a.date.localeCompare(b.date)),
     });
   }
 
@@ -1135,7 +1236,7 @@ function readGroup(context: GroupContext) {
   for (const [metricKey, days] of read) {
     const entry = group.read.findLast((item) => item.metricKey === metricKey);
     if (entry) entry.days = days.size;
-    for (const [date, day] of [...days].sort(([a], [b]) => a.localeCompare(b))) values.push({ metricKey, date, value: day.value, evidence: day.evidence });
+    for (const [date, day] of [...days].sort(([a], [b]) => a.localeCompare(b))) values.push({ metricKey, date, ...day });
   }
 
   // A running total next to its daily change: check one against the other, never work one out from the other.
@@ -1177,7 +1278,8 @@ function buildLog(context: GroupContext, records: RowRecord[]): TableLog | null 
     const counts = new Map<string, number>();
     for (const raw of cells) counts.set(raw, (counts.get(raw) ?? 0) + 1);
     // Outcomes repeat; a column where every value is different is a note, not a kind.
-    const categorical = !numeric && (CATEGORY_HEADER.test(column.name) || (counts.size > 0 && [...counts.keys()].every((raw) => PLAIN_ANSWER.test(raw)))) && counts.size <= MAX_CATEGORIES && !(cells.length >= 4 && counts.size === cells.length)
+    const plain = counts.size > 0 && [...counts.keys()].every((raw) => PLAIN_ANSWER.test(raw));
+    const categorical = !numeric && (CATEGORY_HEADER.test(column.name) || plain) && counts.size <= MAX_CATEGORIES && (plain || !(cells.length >= 4 && counts.size === cells.length))
       && [...counts.keys()].every((raw) => raw.length <= 40 && !looksPersonal(raw));
     return {
       id: `c${index}`, header: column.header, numeric,
@@ -1190,6 +1292,7 @@ function buildLog(context: GroupContext, records: RowRecord[]): TableLog | null 
   return {
     id: `${group.id}|${context.tableIndex}`, group: group.id, source: group.source, label: group.label, rows: records.length,
     from: dates[0], to: dates[dates.length - 1], columns: logColumns,
+    hidden: context.unseen.filter((column) => !logColumns.some((shown) => keyOf.get(shown.id) === column.key)).map((column) => looksPersonal(column.header) ? "a column" : column.header),
     data: records.map((record) => ({
       date: record.date, rawDate: record.rawDate,
       cells: Object.fromEntries(logColumns.map((column) => [column.id, record.cells.get(keyOf.get(column.id)!)?.trim() ?? ""])),
@@ -1253,6 +1356,35 @@ export function countLog(log: TableLog, rules: CountRule[], metrics: MetricDefin
     }
   }
   return { values, refused };
+}
+
+/**
+ * Why a money total from a list may include payments that never arrived: the
+ * rule doesn't keep to paid rows, and the list marks some as unpaid or has text
+ * the AI agent wasn't shown.
+ */
+export function unpaidDoubt(log: TableLog, rule: CountRule, metric: MetricDefinition | undefined): string | null {
+  if (!metric || (metric.unit !== "currency_cents" && metric.key !== "sales.deals_won")) return null;
+  // A signed client needs explicit words; "Booked" beside it says nothing about money.
+  const explicit = metric.unit !== "currency_cents";
+  const filter = log.columns.find((column) => column.id === rule.columnId);
+  const filterName = filter ? plainQuestion(normalizeHeader(filter.header)) : "";
+  const kept = (...words: RegExp[]) => Boolean(filter) && rule.equals.length > 0 && rule.equals.every((value) => words.some((word) => word.test(value.trim())));
+  const arrived = ARRIVED_HEADER.test(filterName) && !REFUND_HEADER.test(filterName);
+  if (!REFUND_HEADER.test(filterName) && (kept(PAID) || (arrived && kept(PAID, SETTLED, YES)))) return null;
+  const marked = log.columns.find((column) => {
+    const values = column.id === rule.columnId ? rule.equals : column.values?.map((item) => item.value);
+    return values?.some((value) => mayBeOwed(normalizeHeader(column.header), value, explicit));
+  });
+  if (marked) return `"${marked.header}" may mark some rows as not paid. Check this counts only money that arrived.`;
+  // "Yes" beside a blank: adding up the blank rows too may count money nobody has.
+  const counted = explicit ? [] : log.data.filter((row) => (!filter || rule.equals.includes(row.cells[filter.id])) && (!rule.amountColumnId || Number(parseNumber(row.cells[rule.amountColumnId] ?? "")) > 0));
+  const blank = log.columns.find((column) => column.values && counted.some((row) => isBlank(row.cells[column.id])) && marksPaid(normalizeHeader(column.header), column.values.map((item) => item.value)));
+  if (blank) return `"${blank.header}" is blank on some rows. Check this counts only money that arrived.`;
+  // "Payment status: Completed" settles it even beside text the agent wasn't shown; "Work status: Done" doesn't.
+  const settled = PAYMENT_STATE_HEADER.test(filterName) && !/(?:^|_)(?:work|job|project|task|delivery|call|content|stage)(?:_|$)/.test(filterName) && kept(PAID, SETTLED);
+  if (log.hidden.length && !settled) return `The AI agent wasn't shown ${listWords(log.hidden.slice(0, 3).map((header) => `"${header.slice(0, 40)}"`))}. Check this counts only money that arrived.`;
+  return null;
 }
 
 /** The numbers an answered question gives. An answer must be one of the question's candidates. */

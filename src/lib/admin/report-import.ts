@@ -11,7 +11,7 @@ import {
   type ReportGroup, type ReportQuestion, type ReportReadNote, type ReportReadResult, type ReportReadRow,
 } from "@/lib/admin/report-merge";
 import { renderNote, type ConclusionFact } from "@/lib/admin/report-summary";
-import { countLog, MONTH_WORD, nonDailyReason, PERIOD_TOTAL, parseNumber, readDailyTable, sourceName, type TableLog, type TableRead } from "@/lib/admin/report-table";
+import { countLog, MONTH_WORD, nonDailyReason, PERIOD_TOTAL, parseNumber, readDailyTable, sourceName, unpaidDoubt, type TableLog, type TableRead } from "@/lib/admin/report-table";
 import { withinDeadline } from "@/lib/operations/deadline";
 
 /**
@@ -29,7 +29,7 @@ import { withinDeadline } from "@/lib/operations/deadline";
  * Save, which goes through the same store rules as typed numbers. Files are never
  * stored, and a file's text is treated as data, never as instructions.
  */
-export const REPORT_IMPORT_PROMPT_VERSION = "report-import-v6";
+export const REPORT_IMPORT_PROMPT_VERSION = "report-import-v7";
 export const REPORT_CONCLUSION_PROMPT_VERSION = "report-conclusion-v3";
 export const REPORT_MAX_BYTES = REPORT_FILE_MAX_BYTES;
 /** Per store call (the store takes 500 values at a time). */
@@ -202,7 +202,7 @@ function documentIssue(metric: MetricDefinition, date: string, value: number, ev
  * one series: none of it is kept, so a reading that is right by luck never wins.
  */
 export function checkExtractedRows(
-  raw: Array<{ metricKey: string; date: string; value: number; evidence: string; doubt?: string | null }>,
+  raw: Array<{ metricKey: string; date: string; value: number; evidence: string; doubt?: string | null; owed?: true }>,
   allowed: MetricDefinition[],
   today: string,
   method: "ai" | "table" = "ai",
@@ -257,10 +257,13 @@ export function checkExtractedRows(
           // A model's citation and its confidence come from the same reading.
           // Neither verifies the number independently, so leave it unticked.
           doubt: item.doubt ? clip(item.doubt, 240) : method === "ai" ? "Check the date, metric and value against the original file." : null,
+          ...(item.doubt && item.owed ? { owed: true as const } : {}),
         },
         conflict: false,
       });
-    } else if (earlier.row.value !== value && !earlier.conflict) {
+    } else if (earlier.row.value === value) {
+      if (item.doubt && item.owed && !earlier.row.doubt) Object.assign(earlier.row, { doubt: clip(item.doubt, 240), owed: true });
+    } else if (!earlier.conflict) {
       earlier.conflict = true;
       conflicts.set(item.metricKey, [...(conflicts.get(item.metricKey) ?? []), item.date]);
     }
@@ -300,7 +303,7 @@ export function reportInstructions(today: string) {
     "",
     "Task \"spreadsheet\". Code has already read every column it is sure of. You get only what it couldn't settle:",
     "- questions: a column the reader can't place, with its platform (when the file says), its header, how many days it covers, its smallest, largest and total value, a few sample days, and the metrics it could be. Answer each with one of those metrics or null, and how sure you are: certain (header, platform and definition all match), likely (probable, but the words differ: LinkedIn \"views\" is usually post impressions, though some exports use the word for profile views), or unsure. The owner sees your pick and decides; only a certain pick starts selected.",
-    "- lists: tables with one row per call, payment, post or message, not one per day. Each column has an id (c0, c1 and so on); short text columns come with their values and how often each appears, and number columns are marked. For each list give counting rules: the metric and, unless every row counts, the column and the exact values that count, copied exactly as listed. To add up an amount instead of counting rows (payments for cash collected), give amountColumnId. Code counts each day exactly. A list fills only its own platform's numbers: a cold-call log fills cold-call numbers. If a list can't be counted into any metric, give no rules and say why in note.",
+    "- lists: tables with one row per call, payment, post or message, not one per day. Each column has an id (c0, c1 and so on); short text columns come with their values and how often each appears, and number columns are marked. For each list give counting rules: the metric and, unless every row counts, the column and the exact values that count, copied exactly as listed. To add up an amount instead of counting rows (payments for cash collected), give amountColumnId. Code counts each day exactly. A list fills only its own platform's numbers: a cold-call log fills cold-call numbers. If a list can't be counted into any metric, give no rules and say why in note. hiddenColumns names columns whose text you weren't shown because it may name people: if one could say whether a payment arrived, use likely, not certain.",
     "- Cold-call outcomes: \"Interested\", \"Booked\" or \"Wants a proposal\" are positive replies; \"Not interested\" or \"Do not call\" are negative; \"Call back later\", \"Send info\" or \"Busy\" are neutral, and also follow-ups when they ask to be called back. \"No answer\", \"Voicemail\" and \"Wrong number\" are calls made, not replies. A meeting counts as booked only when the list says it was booked or scheduled.",
     "",
     "Task \"document\": a PDF, a screenshot or text without tables. Copy the exact daily numbers it states.",
@@ -367,6 +370,7 @@ function spreadsheetRequest(table: TableRead, fileName: string, allowed: MetricD
     lists: table.logs.map((log) => ({
       id: log.id, platform: platform(log.source), rows: log.rows, from: log.from, to: log.to,
       columns: log.columns.map((column) => ({ id: column.id, header: clip(column.header, 60), numbers: column.numeric, values: column.values })),
+      hiddenColumns: log.hidden.map((header) => clip(header, 60)),
     })),
   };
 }
@@ -492,9 +496,11 @@ async function readSpreadsheet(
   input: { fileName: string; today: string; allowed: MetricDefinition[]; deadlineAt: number },
 ): Promise<ReportExtraction> {
   const definitions = new Map(input.allowed.map((metric) => [metric.key, metric]));
-  const raw: Array<{ metricKey: string; date: string; value: number; evidence: string; doubt: string | null }> = table.values.map((value) => ({ ...value, doubt: null }));
+  const raw: Array<{ metricKey: string; date: string; value: number; evidence: string; doubt: string | null; owed?: true }> = table.values.map(({ doubt, ...value }) => ({ ...value, doubt: doubt ?? null, ...(doubt ? { owed: true as const } : {}) }));
   const notUsed: ReportReadNote[] = [...table.notUsed];
   const suggestions = new Map<string, NonNullable<ReportQuestion["suggestion"]>>();
+  /** Why each day of a money question needs a look: a column nobody could read may say it wasn't paid. */
+  const unseen = new Map<string, string>();
   const notes = [table.note];
   let agent: ReportReadResult["agent"] = "not_needed";
   let reply: Awaited<ReturnType<typeof askAgent<z.infer<typeof spreadsheetSchema>>>> = null;
@@ -529,7 +535,11 @@ async function readSpreadsheet(
         notUsed.push({ item: question.header, reason: "The AI agent suggested multiple answers for this column. Choose its meaning in review." });
         continue;
       }
-      suggestions.set(question.id, { metricKey: answer.metricKey, reason: clip(answer.reason, 200), certain: answer.confidence === "certain" });
+      // The agent never saw these columns, so it can't know the money arrived. Its pick stands, and each day starts unticked.
+      const unread = definitions.get(answer.metricKey)?.unit === "currency_cents" ? question.unread : [];
+      const warning = unread.length ? ` It wasn't shown "${clip(unread[0], 40)}", which may say some of this wasn't paid.` : "";
+      if (unread.length) unseen.set(question.id, `The AI agent wasn't shown "${clip(unread[0], 40)}". Tick it only if it was paid.`);
+      suggestions.set(question.id, { metricKey: answer.metricKey, reason: `${clip(answer.reason, 200)}${warning}`, certain: answer.confidence === "certain" });
     }
     const logs = new Map(table.logs.map((log) => [log.id, log]));
     let counted = 0;
@@ -540,9 +550,11 @@ async function readSpreadsheet(
       const rules = lists.flatMap((list) => list.counts).filter((rule) => rule.confidence !== "unsure");
       const { values, refused } = countLog(log, rules, input.allowed);
       const likely = new Map(rules.filter((rule) => rule.confidence === "likely").map((rule) => [rule.metricKey, clip(rule.reason, 160)]));
+      const unpaid = new Map(rules.map((rule) => [rule.metricKey, unpaidDoubt(log, rule, definitions.get(rule.metricKey))]));
       for (const value of values) {
         const reason = likely.get(value.metricKey);
-        raw.push({ ...value, doubt: reason === undefined ? null : `The AI agent isn't certain this is how to count it: ${reason}` });
+        const owed = unpaid.get(value.metricKey) ?? null;
+        raw.push({ ...value, ...(owed && reason === undefined ? { owed: true as const } : {}), doubt: owed ?? (reason === undefined ? null : `The AI agent isn't certain this is how to count it: ${reason}`) });
       }
       counted += values.length;
       notUsed.push(...refused);
@@ -564,7 +576,10 @@ async function readSpreadsheet(
       return metric ? [{ metricKey: key, label: metric.label, unit: metric.unit, aggregation: metric.aggregation }] : [];
     }),
     suggestion: suggestions.get(question.id) ?? null,
-    cells: question.cells.filter(importable).map(({ date, value, evidence }) => ({ date, value, evidence })),
+    cells: question.cells.filter(importable).map(({ date, value, evidence, doubt: owed }) => {
+      const doubt = owed ?? (value > 0 ? unseen.get(question.id) : undefined);
+      return { date, value, evidence, ...(doubt ? { doubt } : {}) };
+    }),
   })).filter((question) => question.choices.length && question.cells.length);
   const groups: ReportGroup[] = table.groups.map((group) => ({
     source: group.source, label: group.label, decidedBy: group.decidedBy, rows: group.rows, timeZone: group.timeZone, from: group.from, to: group.to,

@@ -284,6 +284,7 @@ A column with a few possible meanings becomes a question, with its cells attache
 - It answers questions. Its pick is a suggestion; only a "certain" pick starts selected.
 - It gives counting rules for lists, and `countLog` counts them exactly.
 - Rules it marks "likely" give rows that start unticked.
+- **Money that may not have arrived.** Cash is never dropped over a status; it starts unticked. A day's cash is doubted when its row has money on it and any column uses words such as "outstanding", or a payment column says anything that doesn't clearly mean paid. Such a row (`owed`) still counts as a certain reading when files are combined, so another file's number never replaces it. The doubt follows the day when the owner or the AI names an unknown amount column as cash. A list's cash total is doubted unless the rule keeps only paid rows. The AI is told the headings of text columns it wasn't shown (`hiddenColumns`), and money it names beside one starts unticked, day by day.
 - A named log can fill only its own source. Conflicting rules, invalid filters and missing amounts cannot produce a partial daily count. A missing outcome blocks a filtered count for that day, while the unfiltered call count can still be used.
 
 **Document task.** For PDFs, images and prose, the agent extracts exact single-day numbers with evidence and a confidence.
@@ -301,7 +302,7 @@ The file summary uses the rows validated by the app. The model's free-form descr
 - Direct Anthropic first when `AI_PRIMARY_PROVIDER=anthropic` and `ANTHROPIC_API_KEY` is set (`REPORT_IMPORT_ANTHROPIC_MODEL`, default `claude-opus-5-5`). Otherwise the AI Gateway (`REPORT_IMPORT_MODEL`, default `anthropic/claude-opus-5.5`, Anthropic only, prompt training disallowed). Each provider requires valid credentials and model access.
 - Effort `medium` (`low` for conclusions), `maxRetries: 0`.
 - One deadline per request: 55 s of the route's 60 s. A second provider is tried only with 15 s or more left.
-- Prompt versions are `report-import-v6` and `report-conclusion-v3`. Logs record the task, timings and token counts, never values.
+- Prompt versions are `report-import-v7` and `report-conclusion-v3`. Logs record the task, timings and token counts, never values.
 
 **Without a working key:**
 

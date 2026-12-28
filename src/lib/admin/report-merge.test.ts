@@ -51,6 +51,22 @@ describe("combining several report files", () => {
     expect(answered.dropped).toHaveLength(1);
   });
 
+  it("keeps an unpaid day's doubt when a column is named as money, and lets a certain reading clear it", () => {
+    const cash = { metricKey: "revenue.cash_collected", label: "Cash collected", unit: "currency_cents" as const, aggregation: "sum" as const };
+    const dials = { metricKey: "cold_calls.dials", label: "Dials", unit: "count" as const, aggregation: "sum" as const };
+    const cells = [{ date: "2026-10-08", value: 10, evidence: "a" }, { date: "2026-10-09", value: 25, evidence: "b", doubt: "Outstanding" }];
+    const amount = question({ choices: [cash, dials], cells });
+    const doubts = (files: ReportQuestion[], key: string) => {
+      const merged = mergeReports(files.map((item, index) => ({ file: `${index}.csv`, result: read([], { questions: [item] }) })));
+      return answeredRows(merged, new Map(merged.questions.map((item) => [item.key, key])), "2026-10-17").rows.map((item) => item.doubt);
+    };
+    expect(doubts([amount], cash.metricKey)).toEqual([null, "Outstanding"]);
+    expect(doubts([amount, amount], cash.metricKey)).toEqual([null, "Outstanding"]);
+    expect(doubts([amount], dials.metricKey)).toEqual([null, null]);
+    const paid = question({ choices: [cash], cells: [{ date: "2026-10-09", value: 25, evidence: "c" }] });
+    expect(doubts([amount, paid], cash.metricKey)).toEqual([null, null]);
+  });
+
   it("puts every file's days in one sorted table and remembers which file each came from", () => {
     const merged = mergeReports([
       { file: "week-2.csv", result: read([row("instagram.reach", "2026-10-15", 90), row("instagram.followers", "2026-10-16", 73)]) },

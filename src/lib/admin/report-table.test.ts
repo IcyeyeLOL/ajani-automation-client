@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { answerQuestions, countLog, parseNumber, parseTable, readDailyTable, type TableValue } from "@/lib/admin/report-table";
+import { answerQuestions, countLog, unpaidDoubt, parseNumber, parseTable, readDailyTable, type TableValue } from "@/lib/admin/report-table";
 import { SAMPLE_DEFINITIONS } from "@/lib/admin/sample-data";
 import { SOCIAL_COMBINED_CSV as COMBINED } from "@/lib/admin/testing/social-combined";
 
@@ -669,6 +669,124 @@ describe("files people really keep", () => {
     const result = read(`Platforms\nInstagram\nLinkedIn\n\n${table}`, "daily.csv");
     expect(result.values).toEqual([]);
     expect(result.questions.length).toBeGreaterThan(0);
+  });
+
+  it.each(["LinkedIn (Ajani Automation)", "LinkedIn: Olakunle Ajani", "LinkedIn - not connected", "YouTube channel", "LinkedIn newsletter", "LinkedIn and YouTube", "Twitter / X"])("asks when Instagram and %j both stand above one table", (second) => {
+    for (const lines of [`Instagram\n${second}`, `${second}\nInstagram`]) {
+      const result = read(`${lines}\n${table}`, "numbers.csv");
+      expect(result.values).toEqual([]);
+      expect(result.questions.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("keeps the file name's platform under a list, and a heading's under a sentence", () => {
+    expect(sources(`Instagram\nLinkedIn (Ajani Automation)\n${table}`, "linkedin-daily.csv")).toEqual(["linkedin"]);
+    expect(sources(`LinkedIn is not connected.\n\nInstagram\n${table}`, "numbers.csv")).toEqual(["instagram"]);
+  });
+
+  it.each([
+    ["day first", "30/11/2026,40,3\n01/12/2026,41,3\nWeekend,off,\n05/12/2026,50,4", ["30", "01", "05"]],
+    ["day first, newest first", "02/12/2026,40,3\n01/12/2026,41,3\nWeekend,off,\n27/11/2026,50,4\n26/11/2026,51,4", ["26", "27", "01", "02"]],
+    ["slightly out of order", "2026-12-04,40,3\n2026-12-03,41,3\n2026-12-05,42,3\nWeekend,off,\n2026-12-07,50,4", ["03", "04", "05", "07"]],
+    ["a remark with a column's name in it", "2026-12-04,40,3\nTravel,posts,paused\n2026-12-07,50,4", ["04", "07"]],
+  ])("reads every day around a remark: %s", (_, days, wanted) => {
+    expect(dials(`date,dials,positive\n${days}`).map(([day]) => day)).toEqual(wanted);
+  });
+
+  const payments = (header: string, unpaid: string) => `date,client,amount,${header}\n2026-10-14,Oak,1000,Paid\n2026-10-14,Elm,2500,"${unpaid}"\n2026-10-15,Fir,800,Paid\n2026-10-15,Ash,1200,Paid`;
+  const cash = metrics.find((metric) => metric.key === "revenue.cash_collected")!;
+  const everyRow = (log: { columns: Array<{ id: string; header: string }> }) => ({ metricKey: cash.key, columnId: null, equals: [], amountColumnId: log.columns.find((column) => column.header === "amount")!.id });
+
+  it.each(["Invoice", "Payment", "Deposit", "Progress", "Money", "Bank", "Charge", "Status", "Stage", "Notes"])("never adds up unpaid rows under %j without a warning", (header) => {
+    for (const unpaid of ["Outstanding", "Awaiting payment", "Pending", "Waiting on Elm, overdue"]) {
+      const [log] = read(payments(header, unpaid), "payments.csv").logs;
+      expect(unpaidDoubt(log, everyRow(log), cash)).toMatch(/money that arrived/);
+    }
+  });
+
+  it("names the columns it kept back, and trusts a rule that keeps to paid rows", () => {
+    const [kept] = read(payments("Where it stands", "With their accountant"), "payments.csv").logs;
+    expect(kept.hidden).toEqual(["Where it stands"]);
+    const [log] = read(payments("Invoice", "Outstanding"), "payments.csv").logs;
+    expect(log.hidden).toEqual([]);
+    expect(unpaidDoubt(log, { ...everyRow(log), columnId: log.columns.find((column) => column.header === "Invoice")!.id, equals: ["Paid"] }, cash)).toBeNull();
+    const [clean] = read("date,client,amount\n2026-10-14,Oak,500\n2026-10-14,Elm,300", "payments.csv").logs;
+    expect(unpaidDoubt(clean, everyRow(clean), cash)).toBeNull();
+  });
+
+  const ticks = (text: string, fileName = "payments.csv") => read(text, fileName).values.filter((value) => value.metricKey === cash.key).map((value) => [value.value, !value.doubt]);
+
+  it.each([
+    ["payment status", "Pending"], ["Paid?", "No"], ["Paid (Yes/No)", "No"], ["Paid (Y/N)", "N"], ["Paid yet?", "No"], ["Paid in full?", "No"], ["Payment received (yes/no)", "No"], ["Payment made?", "No"],
+    ["invoice", "Outstanding"], ["invoice", "Awaiting bank transfer"], ["invoice", "Due 5 Jan"], ["invoice", "Overdue by 10 days"], ["invoice", "50% paid"], ["invoice", "Sent 3 Dec"], ["invoice", "Late - chasing"], ["invoice", "With their accountant"], ["invoice", ""], ["invoice", "Paid later"], ["invoice", "Paid - bounced"], ["invoice", "No"],
+    ["Payment complete?", "No"], ["Payment confirmed?", "No"], ["Received payment?", "No"], ["Paid already?", "No"], ["Did they pay?", "No"], ["date paid", ""], ["payment platform", "Whop - pending"], ["payment date", "Not yet"], ["paid via", "TBC"],
+    ["status", "Unpaid"], ["status", "In progress"], ["overdue", "Yes"], ["notes", "still outstanding"], ["payment type", "Invoice - not received"],
+  ])("unticks only the unpaid day's cash: %j = %j", (header, unpaid) => {
+    const paid = /no\)|n\)|\?/i.test(header) ? "Yes" : header === "overdue" ? "No" : "Paid";
+    const days = [["14", 500, paid], ["15", 200, unpaid], ["16", 300, paid]];
+    const wanted = [[500, true], [200, false], [300, true]];
+    expect(ticks(`date,cash collected,${header}\n${days.map(([day, value, state]) => `2026-10-${day},${value},${state}`).join("\n")}`)).toEqual(wanted);
+    expect(ticks(`date,closer,cash collected,${header}\n${days.map(([day, value, state]) => `2026-10-${day},Sam,${value},${state}`).join("\n")}`)).toEqual(wanted);
+    const mixed = read(`date,dials,linkedin followers,cash collected,${header}\n${days.map(([day, value, state]) => `2026-10-${day},40,900,${value},${state}`).join("\n")}`);
+    expect(mixed.values).toHaveLength(9);
+    expect(mixed.values.filter((value) => value.doubt).map((value) => [value.metricKey, value.value])).toEqual([[cash.key, 200]]);
+  });
+
+  it("keeps the doubt on the unpaid day of an amount the owner or the AI agent has to name", () => {
+    for (const money of ["amount", "sales", "cash in", "sum", "deal size", "commission"]) for (const person of ["client", "closer"]) {
+      const { questions, values } = read(`date,${person},${money},invoice\n2026-10-14,Oak,1000,Paid\n2026-10-15,Elm,2500,Outstanding\n2026-10-16,Fir,800,Paid`, "payments.csv");
+      const cells = [...values, ...questions.flatMap((question) => question.cells)];
+      expect(cells.map((cell) => [cell.value, Boolean(cell.doubt)])).toEqual([[1000, false], [2500, true], [800, false]]);
+    }
+    const [unknown] = read("date,client,amount,where it stands\n2026-10-14,Oak,1000,Paid\n2026-10-15,Elm,2500,With accountant", "payments.csv").questions;
+    expect(unknown.unread).toEqual(["where it stands"]);
+    const [settled] = read("date,client,amount,payment status\n2026-10-14,Oak,1000,Paid\n2026-10-15,Elm,2500,Paid", "payments.csv").questions;
+    expect(settled).toMatchObject({ unread: [] });
+  });
+
+  it.each(["Payment plan", "Deposit", "Paid ads", "Payment issues", "Charge back?", "Refund received", "Invoice sent"])("reads cash beside an ordinary No under %j", (header) => {
+    expect(ticks(`date,client,cash collected,${header}\n2026-10-14,Oak,100,No\n2026-10-15,Elm,200,Yes\n2026-10-16,Fir,300,No`)).toEqual([[100, true], [200, true], [300, true]]);
+  });
+
+  it.each([["Payment date", "3 Dec"], ["Payment platform", "Whop"], ["Payment source", "Fanbasis"], ["Bank account", "Chase"], ["Paid by", "Card"], ["Payment status", "Confirmed"], ["Payment status", "Paid via Chase"], ["Payment status", "Paid by partner"], ["Payment status", "Paid on due date"], ["Payment status", "PIF"], ["Paid?", "✅"], ["Invoice", "INV-1001"]])("doesn't question cash beside %j = %j", (header, value) => {
+    expect(ticks(`date,client,cash collected,${header}\n2026-10-14,Oak,100,${value}\n2026-10-15,Elm,200,${value}`)).toEqual([[100, true], [200, true]]);
+  });
+
+  it("warns when a counted row's paid column is blank, and names text no rule understood", () => {
+    const [log] = read("date,client,amount,Paid?\n2026-10-14,Oak,1000,Yes\n2026-10-14,Elm,2500,", "payments.csv").logs;
+    expect(unpaidDoubt(log, everyRow(log), cash)).toMatch(/money that arrived/);
+    const [amount] = read("date,client,amount,invoice,where it stands\n2026-10-14,Oak,1000,Paid,In bank\n2026-10-15,Elm,2500,Outstanding,Chasing them\n2026-10-16,Fir,800,Paid,With accountant", "payments.csv").questions;
+    expect(amount.unread).toEqual(["where it stands"]);
+  });
+
+  it("never drops a sheet's numbers over a status", () => {
+    expect(ticks("date,dials,deal value,cash collected,payment status\n2026-10-14,40,1000,1000,Paid\n2026-10-15,41,500,0,Pending")).toEqual([[1000, true], [0, true]]);
+    expect(ticks("date,client,invoice amount,cash collected,payment status\n2026-10-14,Oak,1000,1000,Paid\n2026-10-15,Elm,500,0,Pending")).toEqual([[1000, true], [0, true]]);
+    expect(ticks("date,dials,cash collected,status\n2026-10-14,40,100,Done\n2026-10-15,41,200,In progress")).toEqual([[100, true], [200, false]]);
+    expect(ticks("date,cash collected,payment,invoice\n2026-10-14,100,Stripe,1001\n2026-10-15,200,Bank transfer,INV-1002")).toEqual([[100, true], [200, true]]);
+    expect(read("date,reach,likes,total views,status\n2026-10-14,40,3,100,Posted\n2026-10-15,41,4,120,Scheduled", "instagram.csv")).toMatchObject({ questions: [{ header: "total views" }] });
+    expect(read("date,client,amount,mrr,invoice\n2026-10-14,Oak,100,900,Paid\n2026-10-14,Elm,200,900,Outstanding", "payments.csv").logs[0].columns.map((column) => column.header)).toContain("amount");
+  });
+
+  it("warns about a list whose Paid (Yes/No) column wasn't used", () => {
+    const [log] = read("date,client,amount,Paid (Yes/No)\n2026-10-14,Oak,1000,Yes\n2026-10-14,Elm,2500,No", "payments.csv").logs;
+    expect(unpaidDoubt(log, everyRow(log), cash)).toMatch(/money that arrived/);
+    expect(unpaidDoubt(log, { ...everyRow(log), columnId: "c1", equals: ["Yes"] }, cash)).toBeNull();
+  });
+
+  it("doesn't take finished work for a paid invoice, or warn about how a payment was made", () => {
+    const [log] = read("date,client,amount,work status,invoice\n2026-10-14,Oak,1000,Done,Paid\n2026-10-14,Elm,2500,Done,Outstanding", "payments.csv").logs;
+    expect(unpaidDoubt(log, { ...everyRow(log), columnId: log.columns.find((column) => column.header === "work status")!.id, equals: ["Done"] }, cash)).toContain("invoice");
+    const [plain] = read("date,client,amount,payment method,project\n2026-10-14,Oak,1000,Stripe,Site\n2026-10-14,Elm,2500,Bank transfer,App", "payments.csv").logs;
+    expect(unpaidDoubt(plain, everyRow(plain), cash)).toBeNull();
+  });
+
+  it("does not take a column named Closed for a day off", () => {
+    expect(dials("date,dials,positive\n2026-10-14,40,3\n2026-10-15,41,3\nLogged,Dials,Closed\n2026-10-16,900,8")).toEqual([["14", 40], ["15", 41]]);
+  });
+
+  it("reads daily cash beside columns that say nothing about payment", () => {
+    expect(ticks("date,cash collected,mood\n2026-10-14,500,open\n2026-10-15,200,late")).toEqual([[500, true], [200, true]]);
   });
 
   it("does not read a second table as more days", () => {

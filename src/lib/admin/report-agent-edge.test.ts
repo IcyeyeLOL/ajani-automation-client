@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 
 import { extractReportValues, reportFileKind } from "@/lib/admin/report-import";
+import { answeredRows, mergeReports, reviewRows } from "@/lib/admin/report-merge";
 import { SAMPLE_DEFINITIONS } from "@/lib/admin/sample-data";
 
 const calls = [
@@ -87,6 +88,50 @@ describe("spreadsheet rules from Claude", () => {
     const result = await read();
     expect(result.rows.map((row) => row.metricKey)).toEqual([dials.metricKey, dials.metricKey]);
     expect(result.notUsed.some((item) => /rule/i.test(item.reason))).toBe(true);
+  });
+
+  it("leaves cash for the owner to tick when a rule adds up unpaid rows", async () => {
+    const sheet = (header: string, unpaid: string) => `Date,Client,Amount,${header}\n2026-12-01,Acme,1000,Paid\n2026-12-01,Birch,2500,${unpaid}\n2026-12-02,Cedar,800,Paid\n2026-12-02,Dune,1200,Paid`;
+    for (const [header, unpaid] of [["Invoice", "Outstanding"], ["Where it stands", "With their accountant"]]) {
+      respond(mapping([list([cash], "unnamed|1")]));
+      const result = await read("payments.csv", sheet(header, unpaid));
+      expect(result.rows.map((row) => [row.value, Boolean(row.doubt)])).toEqual([[350000, true], [200000, true]]);
+      expect(result.rows[0].doubt).toContain(header);
+    }
+  });
+
+  it("never lets another file's number win because this one's money may be owed", async () => {
+    const run = async (files: Array<[string, string, unknown?]>) => {
+      const reads = [];
+      for (const [file, csv, reply] of files) { if (reply) respond(reply); reads.push({ file, result: await read(file, csv) }); }
+      const merged = mergeReports(reads);
+      const answers = new Map(merged.questions.flatMap((item) => item.suggestion?.certain ? [[item.key, item.suggestion.metricKey] as const] : []));
+      return reviewRows(merged, answeredRows(merged, answers, "2026-12-23").rows).filter((row) => row.metricKey === cash.metricKey && row.date === "2026-12-02").map((row) => [row.value, Boolean(row.doubt)]);
+    };
+    const tracker: [string, string] = ["tracker.csv", "Date,Dials,Cash collected,Invoice\n2026-12-01,40,1000,Paid\n2026-12-02,41,500,Part paid\n2026-12-03,42,800,Paid"];
+    const offer = "Date,Client,Amount,Offer\n2026-12-02,A,900,Growth sprint";
+    const pick = mapping([], [{ questionId: "unnamed|1|amount", metricKey: cash.metricKey, confidence: "certain", reason: "Payments" }]);
+    expect(await run([tracker])).toEqual([[50000, true]]);
+    expect(await run([tracker, ["payments.csv", "Date,Cash collected\n2026-12-01,1000\n2026-12-02,2500\n2026-12-03,800"]])).toEqual([]);
+    expect(await run([tracker, ["invoices.csv", "Date,Client,Amount\n2026-12-01,A,1000\n2026-12-02,B,2500\n2026-12-03,C,800", pick]])).toEqual([[50000, true]]);
+    expect(await run([tracker, ["invoices.csv", "Date,Client,Amount\n2026-12-01,A,1000\n2026-12-02,B,2500\n2026-12-02,D,300", mapping([list([cash], "unnamed|1")])]])).toEqual([]);
+    // A question whose other column went unread still contests another file's number.
+    expect(await run([["a.csv", offer, pick], ["b.csv", "Date,Client,Amount\n2026-12-02,B,1000", pick]])).toEqual([]);
+    expect(await run([["a.csv", offer, pick]])).toEqual([[90000, true]]);
+    expect(await run([["one.csv", "Date,Client,Amount,Cash collected,Invoice\n2026-12-01,A,1000,1000,Paid\n2026-12-02,B,2500,500,Part paid", pick]])).toEqual([[50000, true]]);
+  });
+
+  it("unticks each day of money the agent named when it wasn't shown a column that may say it is owed", async () => {
+    const pick = { questionId: "unnamed|1|amount", metricKey: "revenue.cash_collected", confidence: "certain", reason: "Payments" };
+    const sheet = (header: string, state: string) => `Date,Client,Amount,${header}\n2026-12-01,Acme,1000,Paid\n2026-12-02,Birch,2500,${state}`;
+    respond(mapping([], [pick]));
+    const unknown = await read("payments.csv", sheet("Where it stands", "With accountant"));
+    expect(unknown.questions[0].suggestion).toMatchObject({ certain: true, reason: expect.stringContaining("Where it stands") });
+    expect(unknown.questions[0].cells.map((cell) => cell.doubt)).toEqual([expect.stringContaining("Where it stands"), expect.stringContaining("Where it stands")]);
+    respond(mapping([], [pick]));
+    const owed = await read("payments.csv", sheet("Invoice", "Outstanding"));
+    expect(owed.questions[0].suggestion?.certain).toBe(true);
+    expect(owed.questions[0].cells.map((cell) => Boolean(cell.doubt))).toEqual([false, true]);
   });
 
   it("keeps unfiltered dials but omits the day's outcome if a status is missing", async () => {

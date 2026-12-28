@@ -29,6 +29,8 @@ export type ReportReadRow = ReportMetric & {
   evidence: string;
   /** Why this number needs a second look (the AI agent wasn't certain). Such rows start unticked. */
   doubt: string | null;
+  /** The doubt is whether the money arrived, not whether the number was read right, so it still counts as a certain reading. */
+  owed?: true;
 };
 export type ReportReadNote = { item: string; reason: string };
 /** A column the reader can't place on its own. The owner picks what it is; code copies its numbers. */
@@ -42,7 +44,7 @@ export type ReportQuestion = {
   /** The AI agent's pick, always one of the choices. Only a certain pick starts selected. */
   suggestion: { metricKey: string; reason: string; certain: boolean } | null;
   /** One number per day, as people write them (dollars, hours). */
-  cells: Array<{ date: string; value: number; evidence: string }>;
+  cells: Array<{ date: string; value: number; evidence: string; /** Why the day's money may not have arrived. Kept only when the column turns out to be money. */ doubt?: string }>;
 };
 /** One platform's rows in a file: how the reader knew the platform, and what it checked. */
 export type ReportGroup = {
@@ -88,6 +90,7 @@ export type MergedReports = {
 
 const MAX_NOTES = 100;
 const UNSURE_REPLACED = "A less certain reading gave a different number, so the certain one was used";
+const certainlyRead = (row: { doubt: string | null; owed?: true }) => !row.doubt || Boolean(row.owed);
 const rowKey = (row: { metricKey: string; date: string }) => `${row.metricKey}|${row.date}`;
 
 /**
@@ -100,14 +103,14 @@ export function mergeReports(reads: Array<{ file: string; result: ReportReadResu
   const conflicts: MergedReportNote[] = [];
   const readings = reads.flatMap(({ file, result }) => result.rows.map((row) => ({ ...row, file })));
   for (const list of Map.groupBy(readings, rowKey).values()) {
-    const certain = list.filter((row) => !row.doubt);
+    const certain = list.filter(certainlyRead);
     const surest = certain.length ? certain : list;
     const item = `${list[0].label} on ${list[0].date}`;
     if (surest.some((row) => row.value !== surest[0].value)) {
       conflicts.push({ item, reason: "The files give different numbers for this day" });
       continue;
     }
-    rows.push(surest[0]);
+    rows.push(surest.find((row) => !row.doubt) ?? surest[0]);
     const other = list.find((row) => row.value !== surest[0].value);
     if (other) conflicts.push({ item, reason: UNSURE_REPLACED, file: other.file });
   }
@@ -132,7 +135,7 @@ export function mergeReports(reads: Array<{ file: string; result: ReportReadResu
  */
 export function answeredRows(merged: Pick<MergedReports, "rows" | "questions">, answers: ReadonlyMap<string, string>, today: string) {
   const earliest = shiftDay(today, -REPORT_MAX_DAYS_BACK);
-  const certain = new Map(merged.rows.filter((row) => !row.doubt).map((row) => [rowKey(row), row.value]));
+  const certain = new Map(merged.rows.filter(certainlyRead).map((row) => [rowKey(row), row.value]));
   const found = new Map<string, { row: MergedReportRow; conflict: boolean }>();
   const dropped: MergedReportNote[] = [];
   for (const question of merged.questions) {
@@ -153,8 +156,10 @@ export function answeredRows(merged: Pick<MergedReports, "rows" | "questions">, 
         continue;
       }
       const earlier = found.get(key);
-      if (!earlier) found.set(key, { row: { ...choice, date: cell.date, value, evidence: cell.evidence, doubt: null, file: question.file }, conflict: false });
-      else if (earlier.row.value !== value && !earlier.conflict) {
+      const doubt = choice.unit === "currency_cents" ? cell.doubt ?? null : null;
+      if (!earlier) found.set(key, { row: { ...choice, date: cell.date, value, evidence: cell.evidence, doubt, ...(doubt ? { owed: true as const } : {}), file: question.file }, conflict: false });
+      else if (earlier.row.value === value) { if (!doubt) { earlier.row.doubt = null; delete earlier.row.owed; } }
+      else if (!earlier.conflict) {
         earlier.conflict = true;
         dropped.push({ item, reason: `The ${earlier.row.file === question.file ? "columns" : "files"} give different numbers for this day` });
       }
