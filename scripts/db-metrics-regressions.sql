@@ -333,6 +333,8 @@ begin
   -- Privileges: internal only, and writes only through validating RPCs.
   ---------------------------------------------------------------------------
   if has_function_privilege('anon', 'public.load_analytics_series(text[],text,date,date,text)', 'execute')
+    or has_function_privilege('anon', 'public.load_trend_series(text[],text,date,date,text)', 'execute')
+    or has_function_privilege('authenticated', 'public.load_trend_series(text[],text,date,date,text)', 'execute')
     or has_function_privilege('authenticated', 'public.load_analytics_catalog()', 'execute')
     or has_function_privilege('authenticated', 'public.upsert_analytics_metric_values(jsonb,text,text)', 'execute')
     or has_function_privilege('authenticated', 'public.void_outreach_batch(uuid,text,text)', 'execute')
@@ -345,6 +347,7 @@ begin
     raise exception 'metric store must remain internal and RPC-written';
   end if;
   if not has_function_privilege('service_role', 'public.load_analytics_series(text[],text,date,date,text)', 'execute')
+    or not has_function_privilege('service_role', 'public.load_trend_series(text[],text,date,date,text)', 'execute')
     or not has_function_privilege('service_role', 'public.upsert_analytics_metric_values(jsonb,text,text)', 'execute')
     or not has_function_privilege('service_role', 'public.void_outreach_batch(uuid,text,text)', 'execute')
     or not has_function_privilege('service_role', 'public.discard_unpublished_request_draft(uuid)', 'execute')
@@ -353,6 +356,215 @@ begin
   end if;
 
   raise notice 'metrics regressions passed: reply bases, validation, voids, discards, rollups, stocks, ratios, permissions';
+end;
+$$;
+
+-- One 14-day report ending two days ago. Each daily value falls by half.
+-- A more recent follower count must not shift that comparison, and must not be lost.
+do $$
+declare
+  today date := (now() at time zone 'UTC')::date;
+  payload jsonb; item jsonb; grain text;
+begin
+  perform public.upsert_analytics_metric_values((
+    select jsonb_agg(jsonb_build_object('metricKey','linkedin.new_followers',
+      'date',today - n,'value',case when n >= 9 then 8 else 4 end))
+    from generate_series(2,15) n
+  ), 'manual', 'trend_test');
+  perform public.upsert_analytics_metric_values(jsonb_build_array(
+    jsonb_build_object('metricKey','linkedin.followers','date',today - 9,'value',100),
+    jsonb_build_object('metricKey','linkedin.followers','date',today - 2,'value',128),
+    jsonb_build_object('metricKey','linkedin.followers','date',today,'value',135)
+  ), 'manual', 'trend_test');
+  foreach grain in array array['day','week','month'] loop
+    payload := public.load_trend_series(array['linkedin.new_followers','linkedin.followers'], grain, today - 6, today);
+    if (payload->>'from')::date <> today - 8 or (payload->>'to')::date <> today - 2
+      or (payload->>'previous_from')::date <> today - 15 or (payload->>'previous_to')::date <> today - 9
+      or (payload #>> '{buckets,0,start}')::date <> today - 8 then
+      raise exception 'wrong % report window: %', grain, payload;
+    end if;
+    select value into item from jsonb_array_elements(payload->'series') where value->>'metric_key' = 'linkedin.new_followers';
+    if not (item @> '{"previous":56, "current":28, "previous_days":7, "current_days":7, "comparable":true}')
+      or (select sum(v::numeric) from jsonb_array_elements_text(item->'values') v) <> 28 then
+      raise exception 'grouping changed daily totals: %', item;
+    end if;
+    select value into item from jsonb_array_elements(payload->'series') where value->>'metric_key' = 'linkedin.followers';
+    if not (item @> '{"previous":100, "current":128, "comparable":true}') then
+      raise exception 'a running total compares the last number in each period: %', item;
+    end if;
+    item := payload->'own_windows';
+    if jsonb_array_length(item) <> 1 or (item #>> '{0,from}')::date <> today - 6 or (item #>> '{0,to}')::date <> today
+      or not (item #> '{0,series,0}' @> jsonb_build_object('metric_key','linkedin.followers','previous',100,'current',135,
+        'comparable',true,'last_recorded',today,'previous_recorded',today - 9)) then
+      raise exception 'followers logged after the last report keep their own dates: %', item;
+    end if;
+  end loop;
+
+  -- A lone prior observation used to turn a real decline into apparent growth.
+  perform public.upsert_analytics_metric_values((
+    select jsonb_agg(jsonb_build_object('metricKey','instagram.views','date',today - n,
+      'value',case when n = 9 then 100 else 50 end))
+    from generate_series(2,9) n
+  ), 'manual', 'trend_test');
+  item := public.load_trend_series(array['instagram.views'],'week',today - 6,today) #> '{series,0}';
+  if not (item @> '{"current":350, "previous":100, "current_days":7, "previous_days":1, "comparable":false}') then
+    raise exception 'missing history should keep the total and suppress comparison: %', item;
+  end if;
+  perform public.upsert_analytics_metric_values(jsonb_build_array(
+    jsonb_build_object('metricKey','linkedin.new_followers','date',today - 2,'dimension','other','value',0)
+  ), 'manual', 'trend_test');
+  item := public.load_trend_series(array['linkedin.new_followers'],'day',today - 6,today) #> '{series,0}';
+  if not (item @> '{"current_days":1,"previous_days":0,"comparable":false}') then
+    raise exception 'a missing account should make coverage incomplete: %', item;
+  end if;
+  item := public.load_trend_series(array['linkedin.new_followers'],'day',today - 6,today,'other') #> '{series,0}';
+  if not (item @> '{"current":0, "current_days":1,"previous_days":0,"comparable":false}') then
+    raise exception 'zero is a recorded day: %', item;
+  end if;
+end;
+$$;
+
+-- Each case below once showed a wrong arrow or hid a number.
+do $$
+declare
+  today date := (now() at time zone 'UTC')::date;
+  payload jsonb; item jsonb;
+begin
+  -- A number typed for today does not make today a full day of the report.
+  perform public.upsert_analytics_metric_values(jsonb_build_array(
+    jsonb_build_object('metricKey','instagram.views','date',today,'value',999)
+  ), 'manual', 'trend_test');
+  -- A page that mixes sources ends today; the report keeps its own dates, and a
+  -- platform with nothing recorded yet needs none.
+  payload := public.load_trend_series(array['instagram.views','sales.deals_won','reddit.views'],'day',today - 6,today);
+  if (payload->>'from')::date <> today - 6 or (payload->>'to')::date <> today
+    or jsonb_array_length(payload->'series') <> 3 or jsonb_array_length(payload->'own_windows') <> 1
+    or (payload #>> '{own_windows,0,to}')::date <> today - 2
+    or not (payload #> '{own_windows,0,series,0}' @> '{"metric_key":"instagram.views","current":350}') then
+    raise exception 'a mixed page must keep each number''s own dates: %', payload;
+  end if;
+
+  -- Two accounts, one of them new this week. A sync reads every account, so the
+  -- new one really is growth; a typed total says nothing about the one it leaves out.
+  perform public.upsert_analytics_metric_values(jsonb_build_array(
+    jsonb_build_object('metricKey','dripify.leads_contacted','date',today - 10,'value',100,'dimension','dripify:1'),
+    jsonb_build_object('metricKey','dripify.leads_contacted','date',today - 3,'value',120,'dimension','dripify:1'),
+    jsonb_build_object('metricKey','dripify.leads_contacted','date',today - 3,'value',30,'dimension','dripify:2')
+  ), 'connector', 'connector:dripify');
+  perform public.upsert_analytics_metric_values(jsonb_build_array(
+    jsonb_build_object('metricKey','instagram.followers','date',today - 10,'value',100,'dimension','one'),
+    jsonb_build_object('metricKey','instagram.followers','date',today - 3,'value',120,'dimension','one'),
+    jsonb_build_object('metricKey','instagram.followers','date',today - 3,'value',30,'dimension','two')
+  ), 'manual', 'trend_test');
+  item := public.load_analytics_series(array['dripify.leads_contacted'],'day',today - 6,today) #> '{series,0}';
+  if not (item @> '{"previous":100,"current":150,"comparable":true}') then
+    raise exception 'a new campaign must not hide the comparison: %', item;
+  end if;
+  item := public.load_analytics_series(array['instagram.followers'],'day',today - 6,today) #> '{series,0}';
+  if not (item @> '{"previous":100,"current":150,"comparable":false}') then
+    raise exception 'an account without a number in both periods must hide the arrow: %', item;
+  end if;
+  -- A total that nobody updated is not proof that it stayed the same.
+  item := public.load_analytics_series(array['dripify.leads_contacted'],'day',today - 1,today) #> '{series,0}';
+  if not (item @> '{"previous":150,"current":150,"comparable":false}') then
+    raise exception 'a carried-forward total must not be compared: %', item;
+  end if;
+
+  -- Until tonight's sync, Dripify ends yesterday. A call logged today moves
+  -- Outreach, which counts it, but not Dripify.
+  perform public.upsert_analytics_metric_values((
+    select jsonb_agg(jsonb_build_object('metricKey','dripify.new_contacted','date',today - n,'value',5,'dimension','dripify:1'))
+    from generate_series(1,10) n
+  ), 'connector', 'connector:dripify');
+  payload := public.load_trend_series(array['dripify.new_contacted','outreach.touches'],'day',today - 6,today);
+  if (payload->>'from')::date <> today - 7 or (payload->>'to')::date <> today - 1 or payload->'own_windows' <> '[]'::jsonb then
+    raise exception 'an unfinished day must not count against outreach: %', payload;
+  end if;
+  perform public.upsert_analytics_metric_values(jsonb_build_array(
+    jsonb_build_object('metricKey','cold_calls.dials','date',today,'value',4)
+  ), 'manual', 'trend_test');
+  payload := public.load_trend_series(array['dripify.new_contacted','outreach.touches'],'day',today - 6,today);
+  if (payload->>'to')::date <> today or (payload #>> '{own_windows,0,to}')::date <> today - 1
+    or not (payload #> '{own_windows,0,series,0}' @> '{"metric_key":"dripify.new_contacted","current":35}') then
+    raise exception 'calls logged today must show without moving Dripify: %', payload;
+  end if;
+  -- Those calls end Outreach today, which tonight's sync has yet to fill.
+  if not (payload->'series' @> '[{"metric_key":"outreach.touches","sync_gap":true,"comparable":false}]'::jsonb)
+    or not (payload #> '{own_windows,0,series,0}' @> '{"sync_gap":false}') then
+    raise exception 'an unsynced last day must hide only the arrow it affects: %', payload;
+  end if;
+  perform public.upsert_analytics_metric_values(jsonb_build_array(
+    jsonb_build_object('metricKey','dripify.new_contacted','date',today,'value',0,'dimension','dripify:1')
+  ), 'connector', 'connector:dripify');
+  payload := public.load_trend_series(array['dripify.new_contacted','outreach.touches'],'day',today - 6,today);
+  if (payload->>'to')::date <> today or payload->'own_windows' <> '[]'::jsonb then
+    raise exception 'after the sync both end today: %', payload;
+  end if;
+  -- A sync started by hand is not the nightly one: today still fills up until 22:00 UTC.
+  if (payload #>> '{series,0,sync_gap}')::boolean <> ((now() at time zone 'UTC')::time < time '22:00') then
+    raise exception 'today counts as synced only once the nightly sync is due: %', payload;
+  end if;
+
+  -- Tracking began ten days ago: an earlier period that starts before then is
+  -- unknown, so it can never read as growth from a quiet start.
+  for item in select value from jsonb_array_elements(public.load_analytics_series(
+    array['dripify.new_contacted','outreach.touches'],'day',today - 6,today)->'series') loop
+    if not (item @> jsonb_build_object('previous',null,'comparable',false,'coverage_from',today - 10)) then
+      raise exception 'days before tracking began are unknown: %', item;
+    end if;
+  end loop;
+  for item in select value from jsonb_array_elements(public.load_analytics_series(
+    array['dripify.new_contacted','outreach.touches'],'day',today - 5,today - 1)->'series') loop
+    if not (item @> '{"previous":25,"current":25,"comparable":true}') then
+      raise exception 'fully tracked periods compare: %', item;
+    end if;
+  end loop;
+
+  -- After a missed night, the next sync's number also holds the missed one. On the
+  -- edge of a period nobody can say which side it belongs to: keep the totals, hide
+  -- the arrow. Numbers without synced counts are not affected.
+  delete from public.analytics_metric_daily where metric_key = 'dripify.new_contacted' and metric_date = today - 6;
+  payload := public.load_analytics_series(array['dripify.new_contacted','outreach.calls_booked','outreach.positive_replies',
+    'outreach.reply_rate','outreach.touches'],'day',today - 5,today - 1);
+  if not (payload->'series' @> '[
+      {"metric_key":"dripify.new_contacted","previous":20,"current":25,"sync_gap":true,"comparable":false},
+      {"metric_key":"outreach.touches","previous":20,"current":25,"sync_gap":true,"comparable":false},
+      {"metric_key":"outreach.reply_rate","sync_gap":true,"comparable":false},
+      {"metric_key":"outreach.calls_booked","sync_gap":false,"comparable":true},
+      {"metric_key":"outreach.positive_replies","sync_gap":false,"comparable":true}]'::jsonb) then
+    raise exception 'a missed night between two periods must hide the synced arrows only: %', payload;
+  end if;
+  item := public.load_analytics_series(array['outreach.touches'],'day',today - 5,today - 1,'phone/cold_call') #> '{series,0}';
+  if (item->>'sync_gap')::boolean then raise exception 'cold calls do not wait for Dripify: %', item; end if;
+  -- The night before the earlier period counts too; a night inside a period does not.
+  item := public.load_analytics_series(array['dripify.new_contacted'],'day',today - 3,today - 2) #> '{series,0}';
+  if not (item @> '{"previous":10,"current":10,"sync_gap":true,"comparable":false}') then
+    raise exception 'a missed night before the earlier period must hide the arrow: %', item;
+  end if;
+  item := public.load_analytics_series(array['dripify.new_contacted'],'day',today - 3,today - 1) #> '{series,0}';
+  if not (item @> '{"previous":10,"current":15,"sync_gap":false,"comparable":true}') then
+    raise exception 'a missed night inside a period changes nothing: %', item;
+  end if;
+
+  -- A Dripify call typed before tonight's sync shows at once, on both of its cards.
+  delete from public.analytics_metric_daily where metric_date = today and metric_key in ('dripify.new_contacted','cold_calls.dials');
+  perform public.upsert_analytics_metric_values(jsonb_build_array(
+    jsonb_build_object('metricKey','dripify.calls_booked','date',today,'value',1)
+  ), 'manual', 'trend_test');
+  payload := public.load_trend_series(array['dripify.calls_booked','outreach.calls_booked','dripify.new_contacted','outreach.touches'],'day',today - 6,today);
+  if (payload->>'to')::date <> today or (payload #>> '{own_windows,0,to}')::date <> today - 1
+    or not (payload->'series' @> '[{"metric_key":"dripify.calls_booked","current":1},{"metric_key":"outreach.calls_booked","current":1}]'::jsonb)
+    or not (payload #> '{own_windows,0,series}' @> '[{"metric_key":"dripify.new_contacted"},{"metric_key":"outreach.touches"}]'::jsonb) then
+    raise exception 'a typed Dripify result must show today without moving the synced numbers: %', payload;
+  end if;
+
+  -- An outage longer than both periods leaves both without a sync. That is not "no change".
+  delete from public.analytics_metric_daily v using public.analytics_metric_definitions o
+    where o.metric_key = v.metric_key and o.source = 'dripify' and o.entry_mode = 'connector' and v.metric_date > today - 9;
+  item := public.load_analytics_series(array['outreach.touches'],'day',today - 3,today - 1) #> '{series,0}';
+  if not (item @> '{"sync_gap":true,"comparable":false}') then
+    raise exception 'an outage longer than both periods must hide the arrow: %', item;
+  end if;
 end;
 $$;
 rollback;

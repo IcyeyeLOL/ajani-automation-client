@@ -57,4 +57,56 @@ begin
   raise notice 'cold-call regressions passed: definitions, per-call rates, whole counts';
 end;
 $$;
+
+-- A partial import can arrive before its dials. Preserve the individual counts
+-- but withhold the affected rates until those same-day calls are known.
+do $$
+declare
+  monday date := date_trunc('week', now() at time zone 'UTC')::date - 21;
+  rates text[] := array['cold_calls.positive_rate','outreach.reply_rate','outreach.positive_reply_rate'];
+  item jsonb;
+begin
+  perform public.upsert_analytics_metric_values(jsonb_build_array(
+    jsonb_build_object('metricKey','cold_calls.dials','date',monday - 7,'value',5),
+    jsonb_build_object('metricKey','cold_calls.positive_replies','date',monday - 7,'value',1),
+    jsonb_build_object('metricKey','cold_calls.dials','date',monday,'value',1),
+    jsonb_build_object('metricKey','cold_calls.positive_replies','date',monday,'value',0),
+    jsonb_build_object('metricKey','cold_calls.positive_replies','date',monday + 1,'value',3),
+    jsonb_build_object('metricKey','cold_calls.meetings_booked','date',monday + 2,'value',1),
+    jsonb_build_object('metricKey','cold_calls.dials','date',monday + 7,'value',4),
+    jsonb_build_object('metricKey','cold_calls.positive_replies','date',monday + 7,'value',2)
+  ), 'manual', 'admin');
+  for item in select value from jsonb_array_elements(public.load_analytics_series(rates, 'week', monday, monday + 6)->'series') loop
+    if not (item @> '{"previous":0.2,"current":null,"values":[null],"comparable":false,"current_numerator":3,"current_denominator":1}') then
+      raise exception 'a missing dial day must not become a 300%% rate: %', item;
+    end if;
+  end loop;
+  item := public.load_analytics_series(array['cold_calls.positive_rate'],'day',monday,monday+6) #> '{series,0}';
+  if item->'values' <> '[0,null,null,null,null,null,null]'::jsonb then
+    raise exception 'valid daily zeros must survive a gap: %', item;
+  end if;
+  item := public.load_analytics_series(array['cold_calls.meeting_rate'],'week',monday,monday+6) #> '{series,0}';
+  if not (item @> '{"current":1}') then raise exception 'a later meeting still counts: %', item; end if;
+  item := public.load_analytics_series(array['cold_calls.positive_rate'],'week',monday+7,monday+13) #> '{series,0}';
+  if not (item @> '{"previous":null,"current":0.5,"comparable":false}') then
+    raise exception 'a missing prior dial day must not be a baseline: %', item;
+  end if;
+  perform public.upsert_analytics_metric_values(jsonb_build_array(
+    jsonb_build_object('metricKey','cold_calls.dials','date',monday + 1,'value',20,'dimension','other'),
+    jsonb_build_object('metricKey','cold_calls.positive_replies','date',monday + 1,'value',2,'dimension','other')
+  ), 'manual', 'admin');
+  item := public.load_analytics_series(array['cold_calls.positive_rate'],'week',monday,monday+6) #> '{series,0}';
+  if not (item @> '{"current":null}') then raise exception 'unrelated dials must not mask missing ones: %', item; end if;
+  item := public.load_analytics_series(array['cold_calls.positive_rate'],'week',monday,monday+6,'other') #> '{series,0}';
+  if not (item @> '{"current":0.1}') then raise exception 'unrelated gaps must not suppress a complete account: %', item; end if;
+  perform public.upsert_analytics_metric_values(jsonb_build_array(
+    jsonb_build_object('metricKey','cold_calls.dials','date',monday + 1,'value',4)
+  ), 'manual', 'admin');
+  for item in select value from jsonb_array_elements(public.load_analytics_series(rates, 'week', monday, monday + 6)->'series') loop
+    if not (item @> '{"previous":0.2,"current":0.2,"values":[0.2],"comparable":true}') then
+      raise exception 'the rate must recover when the missing calls arrive: %', item;
+    end if;
+  end loop;
+end;
+$$;
 rollback;

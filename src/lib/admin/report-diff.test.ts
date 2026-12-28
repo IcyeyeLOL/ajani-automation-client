@@ -57,6 +57,16 @@ describe("removal proposals", () => {
   const linkedin = (values: number[], from = 8) => values.map((followers, index) => row("linkedin.followers", days(from, values.length)[index], followers));
   const instagramRows = (count: number, from = 8) => days(from, count).map((date) => row("instagram.reach", date, 100));
 
+  it("doesn't use an unverified reading to justify removing saved values", () => {
+    const values = [2400, 2401, 2402];
+    const copies = values.map((count, index) => saved("instagram.followers", days(8, 3)[index], count));
+    for (const source of ["instagram", "linkedin"]) {
+      const rows = [...instagramRows(3), ...linkedin(values)].map((item) =>
+        item.metricKey.startsWith(source) ? { ...item, doubt: "Check the source document" } : item);
+      expect(planImport(rows, copies, planMetrics).removals).toEqual([]);
+    }
+  });
+
   it("never come from a blank cell alone, a match on fewer than three days, or small numbers", () => {
     expect(planImport([...instagramRows(3), ...linkedin([2400, 2401, 2402])], [saved("instagram.followers", "2026-10-08", 73)], planMetrics).removals).toEqual([]);
     expect(planImport([...instagramRows(3), ...linkedin([2400, 2401, 2402])], [saved("instagram.followers", "2026-10-08", 2400), saved("instagram.followers", "2026-10-09", 2401)], planMetrics).removals).toEqual([]);

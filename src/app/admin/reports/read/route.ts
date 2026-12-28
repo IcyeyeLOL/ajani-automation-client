@@ -8,8 +8,9 @@ export const maxDuration = 60;
 
 const ERRORS: Record<string, [string, number]> = {
   unsupported_file: ["Upload a PDF, a CSV or text file, or a PNG, JPEG or WebP screenshot.", 415],
+  unreadable_table: ["This spreadsheet couldn’t be read. Make sure the column with the days is headed “date” and has one row per day, then try again.", 422],
   no_metrics: ["No numbers can be imported yet. Apply the latest database migration.", 409],
-  ai_unavailable: ["The AI reader is unavailable right now, so this file wasn't read. Day-by-day spreadsheets still import without it; for this file, check the Anthropic key in the site settings or type the numbers in by hand.", 503],
+  ai_unavailable: ["The AI reader is unavailable right now, so this file wasn't read. Day-by-day spreadsheets still import without it. Check Vercel AI Gateway access or the direct Anthropic key, then retry.", 503],
 };
 
 /**

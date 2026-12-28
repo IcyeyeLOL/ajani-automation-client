@@ -6,8 +6,8 @@ import { listWords, sourceName } from "@/lib/admin/report-table";
  * The breakdown and conclusion of an import, worked out by code from the rows
  * the owner is about to save: per platform, what each number added up to, how
  * running totals moved, and how the second half of the period compares with the
- * first. The AI agent may word a conclusion from these facts, but every number
- * in it is filled in by code from a fact id, so it can't mistype one.
+ * first. The AI agent ranks complete facts so it cannot change a direction,
+ * omit a minus sign or attach a value to another platform.
  */
 export type SummaryRow = { metricKey: string; label: string; unit: MetricUnit; aggregation: MetricAggregation; date: string; value: number };
 type Span = { from: string; to: string; total: number };
@@ -36,7 +36,7 @@ const SOURCE_ORDER = ["instagram", "linkedin", "youtube", "reddit", "cold_calls"
 const PLATFORMS = new Set(["instagram", "linkedin", "youtube", "reddit"]);
 const PUBLISHED = /\.(posts|videos)_published$/;
 /** Names that read badly after a number. */
-const NOUNS: Record<string, string> = { "instagram.reach": "accounts reached" };
+const NOUNS: Record<string, string> = { "instagram.reach": "in daily reach" };
 const INSTAGRAM_VIEWERS = "instagram.viewers";
 const HALVES_MIN_DAYS = 14;
 const MAX_FACTS = 60;
@@ -101,7 +101,7 @@ function sentencesFor(digests: MetricDigest[]) {
     const { start, end } = stock;
     if (!start || !end) continue;
     if (start.date === end.date) sentences.push(`${capital(stock.name)}: ${value(stock, end.value)} on ${day(end.date)}.`);
-    else if (start.value === end.value) sentences.push(`${capital(stock.name)} held at ${value(stock, end.value)} from ${day(start.date)} to ${day(end.date)}.`);
+    else if (start.value === end.value) sentences.push(`${capital(stock.name)} started and ended at ${value(stock, end.value)} (${range(start.date, end.date)}).`);
     else sentences.push(`${capital(stock.name)} went from ${value(stock, start.value)} to ${value(stock, end.value)} (${change(stock, start.value, end.value)}).`);
   }
   const flows = digests.filter((item) => item.aggregation === "sum" && item.total !== null);
@@ -112,9 +112,14 @@ function sentencesFor(digests: MetricDigest[]) {
   const main = flows.filter((item) => item.metricKey !== INSTAGRAM_VIEWERS && !PUBLISHED.test(item.metricKey) && (item.total ?? 0) > 0).slice(0, 3);
   if (main.length) sentences.push(`${capital(listWords(main.map((item) => `${value(item, item.total!)} ${NOUNS[item.metricKey] ?? item.name}`)))} in total.`);
   const top = main[0];
-  if (top?.halves && top.halves.first.total > 0) {
+  if (top?.halves) {
     const { first, second } = top.halves;
-    sentences.push(`${capital(top.name)} ${second.total >= first.total ? "rose" : "fell"} from ${value(top, first.total)} (${range(first.from, first.to)}) to ${value(top, second.total)} (${range(second.from, second.to)}), ${ratioWords(first.total, second.total)}.`);
+    if (first.total === second.total) {
+      sentences.push(`${capital(top.name)} were unchanged at ${value(top, first.total)} in both periods (${range(first.from, first.to)} and ${range(second.from, second.to)}).`);
+    } else {
+      const comparison = first.total > 0 ? `, ${ratioWords(first.total, second.total)}` : "";
+      sentences.push(`${capital(top.name)} ${second.total > first.total ? "rose" : "fell"} from ${value(top, first.total)} (${range(first.from, first.to)}) to ${value(top, second.total)} (${range(second.from, second.to)})${comparison}.`);
+    }
   }
   if (top?.best) sentences.push(`Best day for ${top.name}: ${day(top.best.date)} (${value(top, top.best.value)}).`);
   for (const published of flows.filter((item) => PUBLISHED.test(item.metricKey))) {
@@ -141,7 +146,7 @@ export function conclusionFacts(digests: SourceDigest[]): ConclusionFact[] {
         add(`${digest.label}, ${day(digest.start.date)}`, format(digest.start.value));
         if (digest.end.date !== digest.start.date) {
           add(`${digest.label}, ${day(digest.end.date)}`, format(digest.end.value));
-          add(`${digest.label}, change`, change(digest, digest.start.value, digest.end.value));
+          add(`${digest.label} went from ${format(digest.start.value)} (${day(digest.start.date)}) to ${format(digest.end.value)} (${day(digest.end.date)})`, change(digest, digest.start.value, digest.end.value));
         }
         continue;
       }
@@ -151,7 +156,10 @@ export function conclusionFacts(digests: SourceDigest[]): ConclusionFact[] {
       if (digest.halves) {
         add(`${totalLabel}, ${range(digest.halves.first.from, digest.halves.first.to)}`, format(digest.halves.first.total));
         add(`${totalLabel}, ${range(digest.halves.second.from, digest.halves.second.to)}`, format(digest.halves.second.total));
-        if (digest.halves.first.total > 0) add(`${digest.label}, second half against the first`, ratioWords(digest.halves.first.total, digest.halves.second.total));
+        const { first, second } = digest.halves;
+        const direction = second.total > first.total ? "rose" : second.total < first.total ? "fell" : "went";
+        const movement = `${totalLabel} ${direction} from ${format(first.total)} (${range(first.from, first.to)}) to ${format(second.total)} (${range(second.from, second.to)})`;
+        add(movement, first.total > 0 ? ratioWords(first.total, second.total) : change(digest, first.total, second.total));
       }
       if (digest.best && !PUBLISHED.test(digest.metricKey)) add(`${digest.label}, best day`, `${day(digest.best.date)} (${format(digest.best.value)})`);
     }
@@ -159,29 +167,26 @@ export function conclusionFacts(digests: SourceDigest[]): ConclusionFact[] {
   return facts;
 }
 
-/**
- * The AI agent's conclusion with every {fN} replaced by that fact's value. Null
- * when it names an unknown fact or types a digit of its own, so a mistyped
- * number never reaches the owner.
- */
-export function renderNote(text: string, facts: ConclusionFact[]): string | null {
-  const byId = new Map(facts.map((fact) => [fact.id, fact.value]));
-  const ids = [...text.matchAll(/\{(f\d{1,3})\}/g)].map((match) => match[1]);
-  if (ids.some((id) => !byId.has(id))) return null;
-  const bare = text.replace(/\{f\d{1,3}\}/g, "");
-  if (/\d|[{}]/.test(bare)) return null;
-  const rendered = text.replace(/\{(f\d{1,3})\}/g, (_, id: string) => byId.get(id)!).replace(/\s+/g, " ").trim();
-  return rendered || null;
+/** No generated prose is interpolated, even if it happens to contain real fact IDs. */
+export function renderNote(ids: string[], facts: ConclusionFact[]): string | null {
+  const byId = new Map(facts.map((fact) => [fact.id, fact]));
+  if (!ids.length || ids.length > 4 || ids.some((id) => !byId.has(id))) return null;
+  return [...new Set(ids)].map((id) => {
+    const fact = byId.get(id)!;
+    return `${fact.text} — ${fact.value}.`;
+  }).join(" ");
 }
 
 function change(digest: Pick<MetricDigest, "unit">, from: number, to: number) {
   const difference = to - from;
+  if (difference === 0) return "No change";
   const amount = `${difference >= 0 ? "+" : "−"}${formatMetricValue(Math.abs(difference), digest.unit)}`;
   return from > 0 ? `${amount}, ${difference >= 0 ? "+" : "−"}${percent(Math.abs(difference) / from)}` : amount;
 }
 
 /** "3.5×" for a big rise, "+35%" for a smaller one, "−45%" for a fall. */
 function ratioWords(before: number, after: number) {
+  if (before === after) return "No change";
   if (after >= before * 2) return `${(Math.round((after / before) * 10) / 10).toLocaleString("en-US")}×`;
   return `${after >= before ? "+" : "−"}${percent(Math.abs(after - before) / before)}`;
 }

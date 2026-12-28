@@ -7,7 +7,7 @@ import { initialAdminActionState } from "@/app/admin/action-state";
 import { bucketLabel, formatMetricValue, rangeLabel } from "@/lib/admin/metric-query";
 import { flagRows, planImport, removalKeys, type PlanMetric, type PlannedRow, type RemovalProposal, type SavedValue } from "@/lib/admin/report-diff";
 import {
-  answeredRows, mergeReports, REPORT_FILE_MAX_BYTES, REPORT_MAX_FILES,
+  answeredRows, reviewRows, mergeReports, REPORT_FILE_MAX_BYTES, REPORT_MAX_FILES,
   type MergedQuestion, type MergedReportRow, type MergedReports, type ReportReadResult,
 } from "@/lib/admin/report-merge";
 import { conclusionFacts, digestRows, type SourceDigest } from "@/lib/admin/report-summary";
@@ -50,7 +50,7 @@ date (YYYY-MM-DD), day_timezone, followers (total at the end of that day), reach
 
 5. Put any 7-day, 30-day or 90-day totals in a separate file, not in the daily table.
 
-If you also have LinkedIn numbers, put them in the same file with a "platform" column saying instagram or linkedin on every row, so each row's numbers stay with their own platform.`;
+If you also have LinkedIn numbers, put them in the same file with a "platform" column saying instagram or linkedin on every row. On LinkedIn rows, put the day's impressions in a column named impressions and its engagements in a column named engagements, and leave views and interactions blank. Use followers for the end-of-day total and new_followers for the daily count of new followers only when LinkedIn reports it explicitly. Leave new_followers blank if all you have is net change or a difference between totals.`;
 
 async function readReport(file: File): Promise<ReadOutcome> {
   try {
@@ -84,7 +84,7 @@ async function loadComparison(merged: MergedReports): Promise<Comparison> {
 /** The review as it first appears: certain suggestions picked, every removal kept, flagged rows unticked. */
 function firstReview(merged: MergedReports, comparison: Comparison, today: string) {
   const answers = new Map(merged.questions.flatMap((question) => question.suggestion?.certain ? [[question.key, question.suggestion.metricKey] as const] : []));
-  const rows = [...merged.rows, ...answeredRows(merged, answers, today).rows];
+  const rows = reviewRows(merged, answeredRows(merged, answers, today).rows);
   const { removals, rows: planned } = planImport(rows, comparison.saved, comparison.metrics);
   return { answers, removals, planned, kept: planned.filter((row) => row.change === "same" || !row.flags.length) };
 }
@@ -106,8 +106,9 @@ async function loadConclusion(digests: SourceDigest[], warnings: string[]): Prom
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ facts, warnings: warnings.map((warning) => clip(warning, 240)) }),
     });
     const payload = await response.json().catch(() => null);
-    if (!response.ok || !payload) return { status: "failed", note: null, cautions: [] };
-    return { status: "ready", note: typeof payload.note === "string" ? payload.note : null, cautions: Array.isArray(payload.cautions) ? payload.cautions.map(String) : [] };
+    if (!response.ok || !payload) return { ...NO_CONCLUSION, status: "failed" };
+    const note = typeof payload.note === "string" ? payload.note.trim() : "";
+    return { status: note ? "ready" : "failed", note: note || null, cautions: Array.isArray(payload.cautions) ? payload.cautions.map(String) : [] };
   } catch {
     return { status: "failed", note: null, cautions: [] };
   }
@@ -136,7 +137,7 @@ export function ReportImport({ sampleMode }: { sampleMode: boolean }) {
   const [state, action, saving] = useActionState(saveReportValues, initialAdminActionState);
   const [savedToken, setSavedToken] = useState(state.entityId);
   const [submittedReview, setSubmittedReview] = useState<{ previousSaveId: string | undefined; missingMetrics: string[] } | null>(null);
-  const readCount = useRef(0);
+  const conclusionVersion = useRef(0);
   const reading = progress !== null;
 
   if (state.status === "success" && state.entityId !== savedToken) {
@@ -151,7 +152,7 @@ export function ReportImport({ sampleMode }: { sampleMode: boolean }) {
   const review = useMemo(() => {
     if (!merged) return null;
     const answered = answeredRows(merged, answers, today);
-    const rows: MergedReportRow[] = [...merged.rows, ...answered.rows];
+    const rows: MergedReportRow[] = reviewRows(merged, answered.rows);
     const { removals } = planImport(rows, comparison.saved, comparison.metrics);
     const kept = removals.filter((proposal) => !skippedRemovals.has(proposal.id));
     const planned = flagRows(rows, comparison.saved, removalKeys(kept));
@@ -189,8 +190,7 @@ export function ReportImport({ sampleMode }: { sampleMode: boolean }) {
   async function readFiles(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!files.length || sampleMode || reading) return;
-    readCount.current += 1;
-    const thisRead = readCount.current;
+    const thisRead = ++conclusionVersion.current;
     setReadError("");
     setProblems([]);
     setMerged(null);
@@ -228,19 +228,27 @@ export function ReportImport({ sampleMode }: { sampleMode: boolean }) {
     setAnswers(first.answers);
     setMerged(combined);
     setProgress(null);
-    // The AI agent's take arrives a few seconds after the review; the breakdown never waits for it,
-    // and a take that arrives after another read has started is dropped.
+    // The review and save controls stay usable while the optional summary loads.
     setConclusion({ ...NO_CONCLUSION, status: "loading" });
     const conclusion = await loadConclusion(digestRows(first.kept), warningsFor(combined, first.removals, first.planned));
-    if (readCount.current === thisRead) setConclusion(conclusion);
+    if (conclusionVersion.current === thisRead) setConclusion(conclusion);
+  }
+
+  // Only the original selection was sent for a summary. A late response must
+  // never overwrite the updated breakdown after the owner changes that selection.
+  function invalidateConclusion() {
+    conclusionVersion.current += 1;
+    setConclusion(NO_CONCLUSION);
   }
 
   function toggleRow(row: PlannedRow) {
     if (!review) return;
+    invalidateConclusion();
     setChoices((current) => new Map(current).set(rowKey(row), !review.keep(row)));
   }
 
   function setRows(rows: PlannedRow[], keep: boolean) {
+    invalidateConclusion();
     setChoices((current) => {
       const next = new Map(current);
       for (const row of rows) next.set(rowKey(row), keep);
@@ -249,6 +257,7 @@ export function ReportImport({ sampleMode }: { sampleMode: boolean }) {
   }
 
   function toggleRemoval(proposal: RemovalProposal) {
+    invalidateConclusion();
     setSkippedRemovals((current) => {
       const next = new Set(current);
       if (next.has(proposal.id)) next.delete(proposal.id);
@@ -257,13 +266,10 @@ export function ReportImport({ sampleMode }: { sampleMode: boolean }) {
     });
   }
 
+  /** An empty metric key is an answer too: the owner chose not to use the column. */
   function answer(question: MergedQuestion, metricKey: string) {
-    setAnswers((current) => {
-      const next = new Map(current);
-      if (metricKey) next.set(question.key, metricKey);
-      else next.delete(question.key);
-      return next;
-    });
+    invalidateConclusion();
+    setAnswers((current) => new Map(current).set(question.key, metricKey));
   }
 
   async function copyPrompt() {
@@ -281,6 +287,7 @@ export function ReportImport({ sampleMode }: { sampleMode: boolean }) {
   const added = toSave.filter((row) => row.change === "new").length;
   const replaced = toSave.filter((row) => row.change === "replaces").length;
   const days = new Set(toSave.map((row) => row.date)).size;
+  const unanswered = merged?.questions.filter((question) => !answers.has(question.key)).length ?? 0;
   const notes = merged ? [...(review?.answered.dropped ?? []), ...merged.dropped, ...merged.notUsed] : [];
   const receipt = submittedReview && state.status === "success" && state.entityId !== submittedReview.previousSaveId ? submittedReview : null;
   const missingMetrics = review?.missingMetrics ?? receipt?.missingMetrics ?? [];
@@ -304,15 +311,15 @@ export function ReportImport({ sampleMode }: { sampleMode: boolean }) {
     {problems.length ? <ul aria-label="Files that were not read" className="admin-report-problems" role="alert">{problems.map((problem, index) => <li key={`${index}:${problem.file}`}><b>{problem.file}</b><span>{problem.message}</span></li>)}</ul> : null}
     <div role="status">
       {receipt ? <p className="admin-form-message success">{state.message}</p> : null}
-      {missingMetrics.length ? <ul aria-label="Columns with no usable daily values" className="admin-report-cautions">
-        <li><b>Columns with no usable daily values</b> · {missingMetrics.join(", ")}. Upload a CSV with verified daily values for these metrics.</li>
+      {missingMetrics.length ? <ul aria-label="Blank columns" className="admin-report-cautions">
+        <li><b>Blank columns</b> · {missingMetrics.join(", ")}. The file gives no numbers for these, so none are added or replaced.</li>
       </ul> : null}
     </div>
 
     {merged && review ? <div className="admin-report-review">
       {merged.notes.length ? <ul aria-label="What the reader found" className="admin-report-voice">{merged.notes.map((note, index) => <li key={`${index}:${note.file}`}>
         <b>{multi ? note.file : note.method === "table" ? "Read from the spreadsheet" : "The AI agent read this file"}</b>
-        <span>{note.note}{note.agent === "unavailable" ? " The AI agent couldn't be reached, so anything that needed it is listed under Not imported." : ""}</span>
+        <span>{note.note}{note.agent === "unavailable" ? " The AI agent couldn't be reached. Columns it would have placed are left for you to decide, and lists it would have counted are under Not imported." : ""}</span>
       </li>)}</ul> : null}
 
       <Findings conclusion={conclusion} digests={review.digests} groups={merged.groups} multi={multi} />
@@ -343,7 +350,8 @@ export function ReportImport({ sampleMode }: { sampleMode: boolean }) {
             <p className="admin-report-why">{question.reason}{suggested ? ` The AI agent ${question.suggestion!.certain ? "says" : "thinks"} it's ${suggested.label}: ${question.suggestion!.reason}` : ""}</p>
             <label className="admin-field">
               <span>Use these numbers as</span>
-              <select onChange={(event) => answer(question, event.currentTarget.value)} value={answers.get(question.key) ?? ""}>
+              <select onChange={(event) => answer(question, event.currentTarget.value)} value={answers.get(question.key) ?? "unanswered"}>
+                <option disabled value="unanswered">Choose…</option>
                 <option value="">Don&apos;t use them</option>
                 {question.choices.map((choice) => <option key={choice.metricKey} value={choice.metricKey}>{choice.label}</option>)}
               </select>
@@ -378,9 +386,9 @@ export function ReportImport({ sampleMode }: { sampleMode: boolean }) {
           <summary>Already saved ({review.same})</summary>
           <RowTable keep={review.keep} multi={multi} onToggle={toggleRow} rows={review.planned.filter((row) => row.change === "same")} />
         </details> : null}
-      </> : <p className="admin-report-summary"><b>No daily numbers {merged.questions.length ? "yet" : "found"}.</b> {merged.questions.length
+      </> : <p className="admin-report-summary"><b>No daily numbers {merged.questions.length ? "yet" : "ready to save"}.</b> {merged.questions.length
         ? "Answer the questions above to use those columns."
-        : `${multi ? "These files only have" : "This file only has"} totals for whole periods, or numbers the charts don't track. Charts need one number per day.`}</p>}
+        : notes.length ? "Check the items under Not imported for details." : "Charts need one number per day."}</p>}
 
       {notes.length ? <details className="admin-trend-recent">
         <summary>Not imported ({notes.length})</summary>
@@ -394,15 +402,16 @@ export function ReportImport({ sampleMode }: { sampleMode: boolean }) {
         {sampleMode ? <input name="sample" type="hidden" value="1" /> : null}
         <div>
           <p>Saving a day that already has a number replaces it.{removing.length ? " Removed numbers are recorded, so they can be typed back in." : ""}</p>
+          {unanswered ? <p className="admin-form-message" role="status">Before saving, choose what {unanswered === 1 ? "the column" : `the ${unanswered} columns`} above {unanswered === 1 ? "is" : "are"}, or pick &ldquo;Don&apos;t use them&rdquo;.</p> : null}
           {state.status === "error" ? <p className="admin-form-message error" role="alert">{state.message}</p> : null}
         </div>
-        <button disabled={sampleMode || saving} type="submit">{saving ? "Saving…" : saveLabel(toSave.length, days, removing.length)}<b aria-hidden="true">→</b></button>
+        <button disabled={sampleMode || saving || unanswered > 0} type="submit">{saving ? "Saving…" : saveLabel(toSave.length, days, removing.length)}<b aria-hidden="true">→</b></button>
       </form> : null}
     </div> : null}
 
     <details className="admin-trend-recent admin-report-prompt">
       <summary>What to ask Muse</summary>
-      <p>Paste this into Muse, then upload the daily CSV it gives back. Day-by-day numbers are what the charts need.</p>
+      <p>Paste this into Muse, then upload the daily CSV it gives back. For a 30-day comparison, ask for 60 complete days so both periods are covered.</p>
       <pre>{MUSE_PROMPT}</pre>
       <button onClick={copyPrompt} type="button">{copied ? "Copied" : "Copy the prompt"}</button>
     </details>
@@ -422,9 +431,9 @@ function Findings({ conclusion, digests, groups, multi }: { conclusion: Conclusi
   if (!sources.length) return null;
   return <section aria-label="What the files show" className="admin-report-findings">
     <h3>What {multi ? "these files show" : "this file shows"}</h3>
-    {conclusion.status === "loading" ? <p className="admin-report-take pending" role="status">The AI agent is writing its take on these numbers…</p> : null}
-    {conclusion.status === "ready" && conclusion.note ? <p className="admin-report-take"><b>The AI agent&apos;s take</b>{conclusion.note}</p> : null}
-    {conclusion.status === "failed" ? <p className="admin-report-take pending">The AI agent couldn&apos;t be reached for its take. Everything below is worked out by code and is complete without it.</p> : null}
+    {conclusion.status === "loading" ? <p className="admin-report-take pending" role="status">The AI agent is selecting highlights…</p> : null}
+    {conclusion.status === "ready" && conclusion.note ? <p className="admin-report-take"><b>Highlights selected by AI</b>{conclusion.note}</p> : null}
+    {conclusion.status === "failed" ? <p className="admin-report-take pending" role="status">The AI summary is unavailable. You can still review and save the numbers below.</p> : null}
     {conclusion.cautions.length ? <ul className="admin-report-cautions">{conclusion.cautions.map((caution) => <li key={caution}>{caution}</li>)}</ul> : null}
     <div className="admin-report-sources">{sources.map((source) => {
       const digest = digests.find((item) => item.source === source);

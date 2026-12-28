@@ -6,7 +6,7 @@ import { dayCount, goalProgress, parseDay } from "@/lib/admin/metric-query";
 import type { MetricDefinition, MetricSeries, MetricSeriesQuery, MetricSeriesResult } from "@/lib/admin/metric-types";
 import {
   SAMPLE_DEFINITIONS, SAMPLE_DIMENSION_LABELS, SAMPLE_GOALS, sampleDashboardData, sampleGoalBoard, sampleHistoryStart,
-  sampleMetricCatalog, sampleMetricRows, sampleMetricSeries, type SampleRow,
+  sampleMetricCatalog, sampleMetricRows, sampleMetricSeries, sampleTrendSeries, type SampleRow,
 } from "@/lib/admin/sample-data";
 
 // A Friday, so the current ISO week is partial and today's manual numbers are not logged yet.
@@ -393,15 +393,16 @@ describe("sample daily values", () => {
 });
 
 describe("sample metric series", () => {
-  it("truncates the range to the grain and aligns weeks to ISO Mondays", () => {
+  it("clips the first week to the requested date and aligns subsequent weeks to ISO Mondays", () => {
     // 2026-07-01 is a Wednesday; its ISO week starts Monday 2026-06-29.
     const result = run(["linkedin.impressions"]);
-    expect(result.from).toBe("2026-06-29");
+    expect(result.from).toBe("2026-07-01");
     expect(result.to).toBe(TODAY);
-    expect(result.buckets[0].start).toBe("2026-06-29");
+    expect(result.buckets[0]).toEqual({ start: "2026-07-01", end: "2026-07-05", partial: true });
     result.buckets.forEach((bucket, index) => {
+      if (!index) return;
       expect(parseDay(bucket.start).getUTCDay(), bucket.start).toBe(1);
-      if (index) expect(dayCount(result.buckets[index - 1].start, bucket.start)).toBe(8);
+      expect(addDays(result.buckets[index - 1].end, 1)).toBe(bucket.start);
       if (index < result.buckets.length - 1) {
         expect(bucket.end).toBe(addDays(bucket.start, 6));
         expect(bucket.partial, bucket.start).toBe(false);
@@ -412,7 +413,7 @@ describe("sample metric series", () => {
   });
 
   it("marks a bucket partial when the range end cuts it, and not when it is complete", () => {
-    const complete = run(["linkedin.impressions"], { to: "2026-10-11" });
+    const complete = run(["linkedin.impressions"], { from: "2026-07-06", to: "2026-10-11" });
     expect(complete.buckets.at(-1)).toEqual({ start: "2026-10-05", end: "2026-10-11", partial: false });
     expect(complete.buckets.some((bucket) => bucket.partial)).toBe(false);
     const cut = run(["linkedin.impressions"], { to: "2026-10-07" });
@@ -425,15 +426,56 @@ describe("sample metric series", () => {
     expect(days.buckets.filter((bucket) => bucket.partial).map((bucket) => bucket.start)).toEqual([TODAY]);
     const months = run(["outreach.touches"], { grain: "month", from: "2026-05-20" });
     expect(months.buckets.map((bucket) => [bucket.start, bucket.end, bucket.partial])).toEqual([
-      ["2026-05-01", "2026-05-31", false], ["2026-06-01", "2026-06-30", false], ["2026-07-01", "2026-07-31", false],
+      ["2026-05-20", "2026-05-31", true], ["2026-06-01", "2026-06-30", false], ["2026-07-01", "2026-07-31", false],
       ["2026-08-01", "2026-08-31", false], ["2026-09-01", "2026-09-30", false], ["2026-10-01", TODAY, true],
     ]);
     const quarters = run(["outreach.touches"], { grain: "quarter", from: "2026-02-10" });
     expect(quarters.buckets.map((bucket) => [bucket.start, bucket.end])).toEqual([
-      ["2026-01-01", "2026-03-31"], ["2026-04-01", "2026-06-30"], ["2026-07-01", "2026-09-30"], ["2026-10-01", TODAY],
+      ["2026-02-10", "2026-03-31"], ["2026-04-01", "2026-06-30"], ["2026-07-01", "2026-09-30"], ["2026-10-01", TODAY],
     ]);
     const years = run(["outreach.touches"], { grain: "year", from: "2025-06-01" });
-    expect(years.buckets).toEqual([{ start: "2025-01-01", end: "2025-12-31", partial: false }, { start: "2026-01-01", end: TODAY, partial: true }]);
+    expect(years.buckets).toEqual([{ start: "2025-06-01", end: "2025-12-31", partial: true }, { start: "2026-01-01", end: TODAY, partial: true }]);
+  });
+
+  it("ends social trends on the last activity and refuses sparse comparisons", () => {
+    const social = ["linkedin.impressions", "linkedin.new_followers"];
+    const recent = sampleTrendSeries(query(social, { from: "2026-10-10" }), SAMPLE_DEFINITIONS, TODAY);
+    expect(recent).toMatchObject({ from: "2026-10-09", to: YESTERDAY, previousTo: "2026-10-08" });
+    for (const item of recent.series) expect(item).toMatchObject({ currentDays: 7, previousDays: 7, comparable: true });
+    const long = sampleTrendSeries(query(social, { from: "2026-05-01" }), SAMPLE_DEFINITIONS, TODAY);
+    for (const item of long.series) expect(item.comparable).toBe(false);
+  });
+
+  it("gives each number the dates it was last reported on", () => {
+    const from = addDays(TODAY, -6);
+    const page = sampleTrendSeries(query(["linkedin.impressions", "linkedin.followers", "dripify.new_contacted", "sales.deals_won"], { grain: "day", from }), SAMPLE_DEFINITIONS, TODAY);
+    // Sales are typed in as they happen, so the page ends today; LinkedIn was exported yesterday.
+    expect(page).toMatchObject({ from, to: TODAY });
+    expect(page.ownWindows).toHaveLength(1);
+    expect(page.ownWindows?.[0]).toMatchObject({ from: addDays(from, -1), to: YESTERDAY, previousTo: addDays(from, -2) });
+    expect(page.ownWindows?.[0].series.map((item) => item.metricKey)).toEqual(["linkedin.followers", "linkedin.impressions"]);
+    // Dripify has not synced yet on a day after the sample ends.
+    const waiting = sampleTrendSeries(query(["dripify.new_contacted"], { grain: "day", from: addDays(from, 1), to: addDays(TODAY, 1) }), SAMPLE_DEFINITIONS, TODAY);
+    expect(waiting).toMatchObject({ from, to: TODAY, ownWindows: [] });
+  });
+
+  it("compares running totals only when both periods have a number", () => {
+    const both = seriesOf(run(["linkedin.followers"], { grain: "day", from: addDays(TODAY, -6) }), "linkedin.followers");
+    expect(both).toMatchObject({ comparable: true, lastRecorded: YESTERDAY, previousRecorded: addDays(TODAY, -7) });
+    const start = sampleHistoryStart(TODAY);
+    const early = seriesOf(run(["linkedin.followers"], { grain: "day", from: start, to: addDays(start, 6) }), "linkedin.followers");
+    expect(early).toMatchObject({ comparable: false, previous: null, previousRecorded: null });
+  });
+
+  it("does not compare with days before tracking began", () => {
+    const start = sampleHistoryStart(TODAY);
+    for (const key of ["outreach.touches", "dripify.new_contacted"]) {
+      const first = sampleMetricRows(key, TODAY).reduce((day, row) => row.date < day ? row.date : day, TODAY);
+      const across = seriesOf(run([key], { grain: "day", from: addDays(first, 3), to: addDays(first, 9) }), key);
+      expect(across, key).toMatchObject({ coverageFrom: first, previous: null, comparable: false });
+      expect(seriesOf(run([key], { grain: "day", from: addDays(first, 7), to: addDays(first, 13) }), key).comparable, key).toBe(true);
+      expect(first >= start).toBe(true);
+    }
   });
 
   it("compares with the equal-length window ending the day before the range", () => {
@@ -453,7 +495,9 @@ describe("sample metric series", () => {
         const zeroFilled = key.startsWith("outreach.");
         const own = seriesOf(result, key);
         expectClose(own.values, result.buckets.map((bucket) => expectedSum(rows, bucket.start, bucket.end) ?? (zeroFilled ? 0 : null)));
-        expectClose([own.current, own.previous], [expectedSum(rows, result.from, result.to), expectedSum(rows, result.previousFrom, result.previousTo)]);
+        // A period that began before the first record is unknown, except for daily social reports: they count their covered days.
+        const started = /^(linkedin|youtube|instagram)/.test(key) || result.previousFrom >= rows.reduce((first, row) => row.date < first ? row.date : first, TODAY);
+        expectClose([own.current, own.previous], [expectedSum(rows, result.from, result.to), started ? expectedSum(rows, result.previousFrom, result.previousTo) : null]);
         expect(own.numerators).toBeNull();
         expect(own.currentNumerator).toBeNull();
       }

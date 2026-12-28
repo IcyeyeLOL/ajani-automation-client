@@ -66,6 +66,13 @@ describe("report read route", () => {
     expect(Array.from(input.bytes)).toEqual(Array.from(PDF));
   });
 
+  it("gives the owner a spreadsheet-specific message when the header cannot be read", async () => {
+    mocks.extract.mockResolvedValueOnce({ status: "error", code: "unreadable_table" });
+    const response = await POST(upload());
+    expect(response.status).toBe(422);
+    expect((await response.json()).error).toContain("headed “date”");
+  });
+
   it("explains when trends or the reader are unavailable", async () => {
     mocks.catalog.mockResolvedValueOnce({ status: "unavailable", today: "2026-10-17", metrics: [], recentEntries: [], dimensionLabels: {}, connectors: { dripify: false } });
     expect((await POST(upload())).status).toBe(503);

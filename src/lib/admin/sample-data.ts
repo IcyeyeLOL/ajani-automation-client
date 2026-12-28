@@ -10,13 +10,13 @@
  * Only IEEE-exact arithmetic is used (no Math.exp/pow/log) for that reason.
  *
  * The series follow load_analytics_series (20261016010000_analytics_metric_store.sql):
- * grain-truncated ranges, ISO (Monday) weeks, partial buckets, sums for flows,
+ * exact ranges, ISO (Monday) weeks, partial buckets, sums for flows,
  * carried-forward latest values per account for stocks, ratios recomputed from
  * their components, an equal-length previous window, and null (unknown) wherever
  * the database would return null.
  */
 import { aggregateExperimentPerformance } from "@/lib/admin/experiment-performance";
-import { dayCount, formatDay, parseDay, periodStart } from "@/lib/admin/metric-query";
+import { dayCount, formatDay, isDailySocialMetric, parseDay, periodStart } from "@/lib/admin/metric-query";
 import type {
   Goal, GoalBoard, GoalMeasure, MetricAggregation, MetricBucket, MetricCatalog, MetricCategory, MetricDefinition, MetricEntry,
   MetricEntryMode, MetricGrain, MetricSeries, MetricSeriesQuery, MetricSeriesResult, MetricUnit,
@@ -124,6 +124,7 @@ export const SAMPLE_DEFINITIONS: MetricDefinition[] = [
   definition("instagram.shares", "content", "Instagram shares", "Shares during the recorded day or period.", "count", "sum", "manual"),
   definition("instagram.profile_link_taps", "content", "Instagram link taps", "Taps on the links and contact buttons on your profile during the recorded day or period.", "count", "sum", "manual"),
   definition("linkedin.followers", "content", "LinkedIn followers", "Profile or page followers on the recorded day.", "count", "last", "manual"),
+  definition("linkedin.new_followers", "content", "LinkedIn new followers", "New followers reported for the day, separate from the total follower count.", "count", "sum", "manual"),
   definition("linkedin.impressions", "content", "LinkedIn impressions", "Post impressions during the recorded day or period.", "count", "sum", "manual"),
   definition("linkedin.engagements", "content", "LinkedIn engagements", "LinkedIn's social engagements during the recorded day or period: reactions, comments, reposts, sends and saves.", "count", "sum", "manual"),
   definition("linkedin.profile_views", "content", "LinkedIn profile views", "Profile views during the recorded day or period.", "count", "sum", "manual"),
@@ -340,6 +341,7 @@ function buildLinkedIn(line: Timeline): RowMap {
       const engagements = reactions + comments + Math.round(impressions * between(0.002, 0.006, unit("reposts")));
       const profileViews = Math.round(between(profile.views[0], profile.views[1], unit("views")) * audience(index) + impressions * 0.006);
       gained[index] = countEvents(impressions / profile.followDivisor, "linkedin.followed", account, date);
+      addRow(rows, "linkedin.new_followers", date, account, gained[index]);
       lost[index] = countEvents(profile.unfollows, "linkedin.unfollowed", account, date);
       addRow(rows, "linkedin.impressions", date, account, impressions);
       addRow(rows, "linkedin.engagements", date, account, engagements);
@@ -1030,7 +1032,7 @@ function sampleRecentEntries(lookup: Map<string, MetricDefinition>, today: strin
 // Series: load_analytics_series, in TypeScript.
 // ---------------------------------------------------------------------------
 
-type ComponentSeries = { values: Array<number | null>; current: number | null; previous: number | null; availableFrom: string | null };
+type ComponentSeries = Pick<MetricSeries, "values" | "current" | "previous" | "comparable" | "currentDays" | "previousDays" | "lastRecorded" | "previousRecorded"> & { availableFrom: string | null };
 
 function nextPeriod(start: Date, grain: MetricGrain) {
   const next = new Date(start.getTime());
@@ -1044,13 +1046,13 @@ function nextPeriod(start: Date, grain: MetricGrain) {
 
 function bucketsFor(grain: MetricGrain, rangeFrom: string, rangeTo: string, today: string): MetricBucket[] {
   const buckets: MetricBucket[] = [];
-  for (let start = parseDay(rangeFrom); formatDay(start) <= rangeTo; start = nextPeriod(start, grain)) {
+  for (let start = periodStart(grain, parseDay(rangeFrom)); formatDay(start) <= rangeTo; start = nextPeriod(start, grain)) {
     if (buckets.length >= MAX_BUCKETS) throw new Error("Too many periods; choose a larger grain");
     const naturalEnd = addDays(formatDay(nextPeriod(start, grain)), -1);
     buckets.push({
-      start: formatDay(start),
+      start: formatDay(start) < rangeFrom ? rangeFrom : formatDay(start),
       end: naturalEnd > rangeTo ? rangeTo : naturalEnd,
-      partial: naturalEnd > rangeTo || naturalEnd >= today,
+      partial: formatDay(start) < rangeFrom || naturalEnd > rangeTo || naturalEnd >= today,
     });
   }
   return buckets;
@@ -1072,6 +1074,40 @@ function laterDate(left: string | null, right: string | null) {
   return left > right ? left : right;
 }
 
+/** Social reports arrive platform by platform, days late. Reddit DMs are logged as they happen. */
+function isSocialReport(item: MetricDefinition) {
+  return ["instagram", "linkedin", "youtube", "reddit"].includes(item.source) && !item.key.startsWith("reddit.dm");
+}
+
+/** load_trend_series: each number's window ends on its last reported day. Goals and explicit requests keep their dates. */
+export function sampleTrendSeries(query: MetricSeriesQuery, definitions: MetricDefinition[], today: string): MetricSeriesResult {
+  const dimension = query.dimension?.trim().toLowerCase() || null;
+  const chosen = [...new Set(query.metrics)].flatMap((key) => definitions.find((item) => item.key === key) ?? SAMPLE_DEFINITION_BY_KEY.get(key) ?? []);
+  const lastDay = (items: MetricDefinition[], to: string) => items.reduce<string | null>((latest, item) => rowsFor(item.key, item, today)
+    .reduce((day, row) => row.date <= to && (!dimension || row.dimension === dimension) ? laterDate(day, row.date) : day, latest), null);
+  const lastFullDay = query.to < today ? query.to : addDays(today, -1);
+  const reportedTo = (source: string) => {
+    const items = chosen.filter((item) => item.source === source && isSocialReport(item));
+    const activity = items.filter((item) => item.aggregation === "sum");
+    // Publication counts and running totals only decide when nothing else can.
+    return lastDay(activity.filter((item) => !item.key.endsWith("published")), lastFullDay) ?? lastDay(activity, lastFullDay) ?? lastDay(items, query.to) ?? query.to;
+  };
+  // Dripify syncs every evening; calls and DMs are typed in as they happen.
+  const synced = SAMPLE_DEFINITIONS.filter((item) => item.source === "dripify" && item.entryMode === "connector");
+  const typed = SAMPLE_DEFINITIONS.filter((item) => item.source === "cold_calls" || item.key.startsWith("reddit.dm"));
+  const recordedOnLastDay = (items: MetricDefinition[]) => items.some((item) => rowsFor(item.key, item, today).some((row) => row.date === query.to));
+  const outreachTo = (source: string) => query.to < today || recordedOnLastDay(source === "dripify" ? synced : [...synced, ...typed]) ? query.to : addDays(query.to, -1);
+  const ends = chosen.map((item) => isSocialReport(item) ? reportedTo(item.source) : item.source === "dripify" || item.source === "outreach" ? outreachTo(item.source) : query.to);
+  const pageTo = new Set(ends).size === 1 ? ends[0] : query.to;
+  const own = new Map<string, string[]>();
+  chosen.forEach((item, index) => {
+    const to = isSocialReport(item) && item.aggregation === "last" ? lastDay([item], query.to) ?? pageTo : ends[index];
+    if (to !== pageTo) own.set(to, [...(own.get(to) ?? []), item.key]);
+  });
+  const windowTo = (metrics: string[], to: string) => sampleMetricSeries({ ...query, metrics, from: addDays(to, 1 - dayCount(query.from, query.to)), to }, definitions, today);
+  return { ...windowTo(query.metrics, pageTo), ownWindows: [...own].map(([to, metrics]) => windowTo(metrics, to)) };
+}
+
 export function sampleMetricSeries(query: MetricSeriesQuery, definitions: MetricDefinition[], today: string): MetricSeriesResult {
   const lookup = new Map(SAMPLE_DEFINITIONS.map((item) => [item.key, item]));
   definitions.forEach((item) => lookup.set(item.key, item));
@@ -1080,10 +1116,10 @@ export function sampleMetricSeries(query: MetricSeriesQuery, definitions: Metric
   if (query.from > query.to || query.from < "2000-01-01" || query.to > addDays(today, 1)) throw new Error("Invalid date range");
   // Unknown metrics are skipped here; the RPC would refuse the whole request.
   const requested = [...new Set(query.metrics)].filter((key) => lookup.has(key)).sort();
-  const rangeFrom = formatDay(periodStart(grain, parseDay(query.from)));
+  const rangeFrom = query.from;
   const rangeTo = query.to;
   const buckets = bucketsFor(grain, rangeFrom, rangeTo, today);
-  const bucketIndex = new Map(buckets.map((bucket, index) => [bucket.start, index]));
+  const bucketIndex = new Map(buckets.map((bucket, index) => [formatDay(periodStart(grain, parseDay(bucket.start))), index]));
   const previousTo = addDays(rangeFrom, -1);
   const previousFrom = addDays(rangeFrom, -dayCount(rangeFrom, rangeTo));
   const coverage = sampleHistoryStart(today);
@@ -1095,7 +1131,11 @@ export function sampleMetricSeries(query: MetricSeriesQuery, definitions: Metric
     const item = lookup.get(key);
     let result: ComponentSeries | null = null;
     if (item && item.aggregation !== "ratio") {
-      const availableFrom = COHORT_KEYS.has(key) ? coverage : null;
+      // Days before the first record are unknown, not quiet. Daily social reports count their covered days instead.
+      const firstDay = (rows: SampleRow[]) => rows.reduce<string | null>((first, row) => (dimension === null || row.dimension === dimension) && (first === null || row.date < first) ? row.date : first, null);
+      const availableFrom = COHORT_KEYS.has(key) ? coverage
+        : item.source === "outreach" ? firstDay(rowsFor("outreach.touches", lookup.get("outreach.touches"), today))
+          : item.aggregation === "sum" && item.entryMode !== "derived" && !isSocialReport(item) ? firstDay(rowsFor(key, item, today)) : null;
       // Only derived flows are true zeros on quiet days, and only when the
       // account/channel filter applies to them (outreach has channels).
       const zeroFilled = item.entryMode === "derived" && item.aggregation === "sum" && (dimension === null || item.source === "outreach");
@@ -1103,9 +1143,18 @@ export function sampleMetricSeries(query: MetricSeriesQuery, definitions: Metric
       const values: Array<number | null> = buckets.map(() => null);
       let current: number | null = null;
       let previous: number | null = null;
+      let currentDays: number | null = null;
+      let previousDays: number | null = null;
+      let lastRecorded: string | null = null;
+      let previousRecorded: string | null = null;
+      let comparable = true;
       if (item.aggregation === "sum") {
+        const days = new Map<string, number>();
+        const accounts = new Set<string>();
         for (const row of rows) {
           if (row.date < previousFrom) continue;
+          accounts.add(row.dimension);
+          days.set(row.date, (days.get(row.date) ?? 0) + 1);
           if (row.date >= rangeFrom) {
             const index = bucketIndex.get(formatDay(periodStart(grain, parseDay(row.date)))) as number;
             values[index] = (values[index] ?? 0) + row.value;
@@ -1113,6 +1162,12 @@ export function sampleMetricSeries(query: MetricSeriesQuery, definitions: Metric
           } else {
             previous = (previous ?? 0) + row.value;
           }
+        }
+        if (isDailySocialMetric(item)) {
+          const reported = [...days].filter(([, count]) => count === accounts.size);
+          currentDays = reported.filter(([date]) => date >= rangeFrom).length;
+          previousDays = reported.length - currentDays;
+          comparable = currentDays === dayCount(rangeFrom, rangeTo) && previousDays === currentDays;
         }
       } else {
         // Stocks: each account's latest value at the end of each bucket,
@@ -1142,12 +1197,21 @@ export function sampleMetricSeries(query: MetricSeriesQuery, definitions: Metric
           if (atEnd) current = (current ?? 0) + atEnd.value;
           const atPreviousEnd = latestBy(list, previousTo);
           if (atPreviousEnd) previous = (previous ?? 0) + atPreviousEnd.value;
+          lastRecorded = laterDate(lastRecorded, atEnd?.date ?? null);
+          previousRecorded = laterDate(previousRecorded, atPreviousEnd?.date ?? null);
         }
+        // Both periods need a recorded number. A sync reads every account, so
+        // one it has not seen did not exist yet; a typed total can't say that.
+        const has = (from: string, to: string) => (list: SampleRow[]) => list.some((row) => row.date >= from && row.date <= to);
+        const [now, before] = [has(rangeFrom, rangeTo), has(previousFrom, previousTo)];
+        const lists = [...accounts.values()];
+        comparable = lists.every((list) => now(list) && before(list)) || (item.entryMode === "connector" && lists.some(now) && lists.some(before));
       }
       // Recorded metrics without a value, periods before tracking began and
       // filters that do not apply stay null (unknown), never zero.
       result = {
         availableFrom,
+        currentDays, previousDays, lastRecorded, previousRecorded, comparable,
         values: values.map((value, index) => value !== null ? round4(value)
           : zeroFilled && (availableFrom === null || buckets[index].end >= availableFrom) ? 0 : null),
         current: current !== null ? round4(current) : zeroFilled && (availableFrom === null || rangeTo >= availableFrom) ? 0 : null,
@@ -1170,6 +1234,8 @@ export function sampleMetricSeries(query: MetricSeriesQuery, definitions: Metric
         current: own.current, previous: own.previous,
         currentNumerator: null, currentDenominator: null, previousNumerator: null, previousDenominator: null,
         coverageFrom: own.availableFrom,
+        currentDays: own.currentDays, previousDays: own.previousDays, lastRecorded: own.lastRecorded, previousRecorded: own.previousRecorded,
+        comparable: own.comparable && own.current !== null && own.previous !== null,
       }];
     }
     const numerator = measure(item.numeratorKey);
@@ -1190,6 +1256,9 @@ export function sampleMetricSeries(query: MetricSeriesQuery, definitions: Metric
       previousNumerator: numerator?.previous ?? null,
       previousDenominator: denominator.previous,
       coverageFrom: laterDate(numerator?.availableFrom ?? null, denominator.availableFrom),
+      currentDays: null, previousDays: null, lastRecorded: null, previousRecorded: null,
+      comparable: Boolean(numerator?.comparable && denominator.comparable && numerator.current !== null
+        && numerator.previous !== null && denominator.current && denominator.previous),
     }];
   });
 

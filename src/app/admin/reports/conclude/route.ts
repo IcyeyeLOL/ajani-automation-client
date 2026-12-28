@@ -12,9 +12,8 @@ const requestSchema = z.object({
 }).strict();
 
 /**
- * POST JSON { facts, warnings }: the AI agent's short conclusion about an
- * import, worded from facts the review worked out. Every number in it is filled
- * in by code from a fact id. Saves nothing. Lives under /admin so the
+ * POST JSON { facts, warnings }: the AI agent picks relevant facts and
+ * warnings by ID. The review supplies the text and values. Saves nothing. Lives under /admin so the
  * path-scoped admin session cookie is sent.
  */
 export async function POST(request: Request) {

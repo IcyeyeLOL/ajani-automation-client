@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { Goal, MetricDefinition, MetricGrain, MetricSeriesQuery, MetricUnit } from "@/lib/admin/metric-types";
+import type { Goal, MetricDefinition, MetricGrain, MetricSeriesQuery, MetricSeriesResult, MetricUnit } from "@/lib/admin/metric-types";
 
 /** Must match the database checks in 20261016010000_analytics_metric_store.sql. */
 export const METRIC_KEY_PATTERN = /^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/;
@@ -102,16 +102,17 @@ export type TrendGrain = "day" | "week" | "month";
 export type TrendPeriod = "7d" | "30d" | "3m" | "6m" | "12m";
 export const TREND_GRAINS: TrendGrain[] = ["day", "week", "month"];
 export const MAX_TREND_PICKS = 8;
-export const TREND_STORAGE_KEY = "ajani_admin_trends_v3";
-export const LEGACY_TREND_STORAGE_KEY = "ajani_admin_trends_v2";
+export const TREND_STORAGE_KEY = "ajani_admin_trends_v4";
+/** Newest first. */
+export const LEGACY_TREND_STORAGE_KEYS = ["ajani_admin_trends_v3", "ajani_admin_trends_v2"];
 
-/** Periods of each grain per window (the `count` for rangeForPreset); a missing grain is not offered. */
-export const trendPeriods: Array<{ id: TrendPeriod; label: string; counts: Partial<Record<TrendGrain, number>>; grain: TrendGrain }> = [
-  { id: "7d", label: "Last 7 days", counts: { day: 7 }, grain: "day" },
-  { id: "30d", label: "Last 30 days", counts: { day: 30, week: 5 }, grain: "day" },
-  { id: "3m", label: "Last 3 months", counts: { day: 90, week: 13, month: 3 }, grain: "week" },
-  { id: "6m", label: "Last 6 months", counts: { week: 26, month: 6 }, grain: "week" },
-  { id: "12m", label: "Last 12 months", counts: { week: 52, month: 12 }, grain: "month" },
+/** Keep saved view IDs stable. Changing the grouping must never change the comparison dates. */
+export const trendPeriods: Array<{ id: TrendPeriod; label: string; days: number; grains: TrendGrain[]; grain: TrendGrain }> = [
+  { id: "7d", label: "Last 7 days", days: 7, grains: ["day"], grain: "day" },
+  { id: "30d", label: "Last 30 days", days: 30, grains: ["day", "week"], grain: "day" },
+  { id: "3m", label: "Last 90 days", days: 90, grains: ["day", "week", "month"], grain: "week" },
+  { id: "6m", label: "Last 180 days", days: 180, grains: ["week", "month"], grain: "week" },
+  { id: "12m", label: "Last 365 days", days: 365, grains: ["week", "month"], grain: "month" },
 ];
 
 export function trendPeriod(period: TrendPeriod) {
@@ -121,12 +122,11 @@ export function trendPeriod(period: TrendPeriod) {
 /** A new period keeps the grain when it offers it, otherwise it uses its own default. */
 export function grainForPeriod(period: TrendPeriod, grain: MetricGrain): TrendGrain {
   const item = trendPeriod(period);
-  return item.counts[grain as TrendGrain] ? grain as TrendGrain : item.grain;
+  return item.grains.find((offered) => offered === grain) ?? item.grain;
 }
 
 export function trendRange(period: TrendPeriod, grain: MetricGrain, today: string) {
-  const shown = grainForPeriod(period, grain);
-  return { grain: shown, ...rangeForPreset(shown, trendPeriod(period).counts[shown] ?? 1, today) };
+  return { grain: grainForPeriod(period, grain), ...rangeForPreset("day", trendPeriod(period).days, today) };
 }
 
 export type TrendViewId = "key" | "sales" | "outreach" | "cold_calls" | "dripify" | "linkedin" | "instagram" | "youtube" | "reddit" | "website";
@@ -148,7 +148,7 @@ export const trendViews: TrendView[] = [
   { id: "outreach", label: "Outreach", sources: ["outreach"], suggested: ["outreach.touches", "outreach.replies", "outreach.reply_rate", "outreach.calls_booked"], account: { label: "Channel", all: "All channels", noun: "channel" } },
   { id: "cold_calls", label: "Cold calls", sources: ["cold_calls"], suggested: ["cold_calls.dials", "cold_calls.positive_replies", "cold_calls.neutral_replies", "cold_calls.negative_replies", "cold_calls.follow_ups", "cold_calls.meetings_booked", "cold_calls.positive_rate", "cold_calls.meeting_rate"], account: null },
   { id: "dripify", label: "Dripify", sources: ["dripify"], suggested: ["dripify.new_contacted", "dripify.new_replies", "dripify.reply_rate", "dripify.acceptance_rate", "dripify.leads_remaining", "dripify.unread_messages"], account: { label: "Campaign", all: "All campaigns", noun: "campaign" } },
-  { id: "linkedin", label: "LinkedIn", sources: ["linkedin"], suggested: ["linkedin.followers", "linkedin.impressions", "linkedin.engagements", "linkedin.posts_published"], account: byAccount },
+  { id: "linkedin", label: "LinkedIn", sources: ["linkedin"], suggested: ["linkedin.followers", "linkedin.new_followers", "linkedin.impressions", "linkedin.engagements", "linkedin.posts_published"], account: byAccount },
   { id: "instagram", label: "Instagram", sources: ["instagram"], suggested: ["instagram.followers", "instagram.reach", "instagram.views", "instagram.viewers", "instagram.interactions"], account: byAccount },
   { id: "youtube", label: "YouTube", sources: ["youtube"], suggested: ["youtube.subscribers", "youtube.subscribers_gained", "youtube.subscribers_lost", "youtube.views", "youtube.watch_hours", "youtube.shorts_views", "youtube.videos_published"], account: byAccount },
   { id: "reddit", label: "Reddit", sources: ["reddit"], suggested: ["reddit.views", "reddit.upvotes", "reddit.karma", "reddit.posts_published", "reddit.dms_sent", "reddit.dm_replies", "reddit.dm_calls_booked", "reddit.dm_reply_rate"], account: byAccount },
@@ -162,46 +162,46 @@ export function inView(view: Pick<TrendView, "sources">, source: string) {
 export type TrendPreferences = { view: TrendViewId; period: TrendPeriod; grain: TrendGrain; picks: Partial<Record<TrendViewId, string[]>> };
 
 /**
- * The saved view (v3), or a one-time migration of v2's single grain, range and
- * metric list: its metrics become the Key numbers picks and its range the
- * nearest period. Anything unreadable gives defaults. Picks are not checked
- * against the catalog here: a catalog that fails to load must not wipe them,
- * and viewPicks skips unknown metrics when charting.
+ * The saved view (v4), or a one-time migration of an older one. v3 keeps its
+ * view and picks, and v2's single metric list becomes the Key numbers picks.
+ * Both reopen on the last 7 days: they were saved when Trends opened on 90
+ * days, which can't be compared until twice that is recorded. Anything
+ * unreadable gives defaults. Picks are not checked against the catalog here: a
+ * catalog that fails to load must not wipe them, and viewPicks skips unknown
+ * metrics when charting.
  */
 export function readTrendPreferences(stored: unknown, legacy: unknown): TrendPreferences {
   const keep = (list: unknown) => Array.isArray(list)
     ? [...new Set(list.filter((key): key is string => typeof key === "string" && METRIC_KEY_PATTERN.test(key)))].slice(0, MAX_TREND_PICKS)
     : null;
-  if (isRecord(stored)) {
-    const period = trendPeriods.find((item) => item.id === stored.period)?.id ?? "3m";
-    const picks: TrendPreferences["picks"] = {};
-    if (isRecord(stored.picks)) {
-      for (const view of trendViews) {
-        const list = Object.hasOwn(stored.picks, view.id) ? keep(stored.picks[view.id]) : null;
-        if (list) picks[view.id] = list;
-      }
+  const saved = isRecord(stored) ? stored : isRecord(legacy) ? { ...legacy, period: null, grain: null } : {};
+  const picks: TrendPreferences["picks"] = {};
+  if (isRecord(saved.picks)) {
+    for (const view of trendViews) {
+      const list = Object.hasOwn(saved.picks, view.id) ? keep(saved.picks[view.id]) : null;
+      if (list) picks[view.id] = list;
     }
-    return {
-      view: trendViews.find((item) => item.id === stored.view)?.id ?? "key",
-      period,
-      grain: grainForPeriod(period, TREND_GRAINS.find((item) => item === stored.grain) ?? trendPeriod(period).grain),
-      picks,
-    };
+  } else {
+    const metrics = keep(saved.metrics);
+    if (metrics?.length) picks.key = metrics;
   }
-  if (isRecord(legacy) && metricGrains.includes(legacy.grain as MetricGrain)) {
-    const count = Number(legacy.count);
-    const [period, grain]: [TrendPeriod, TrendGrain] = legacy.grain === "day" ? ["30d", "day"]
-      : legacy.grain === "week" ? [count >= 52 ? "12m" : count >= 26 ? "6m" : "3m", "week"]
-        : ["12m", "month"];
-    const metrics = keep(legacy.metrics);
-    return { view: "key", period, grain, picks: metrics?.length ? { key: metrics } : {} };
-  }
-  return { view: "key", period: "3m", grain: "week", picks: {} };
+  const period = trendPeriods.find((item) => item.id === saved.period)?.id ?? "7d";
+  return {
+    view: trendViews.find((item) => item.id === saved.view)?.id ?? "key",
+    period,
+    grain: grainForPeriod(period, TREND_GRAINS.find((item) => item === saved.grain) ?? trendPeriod(period).grain),
+    picks,
+  };
 }
 
 /** A view's charts: its saved picks, else the suggested numbers this catalog has. */
 export function viewPicks(preferences: Pick<TrendPreferences, "picks">, view: Pick<TrendView, "id" | "suggested">, known: ReadonlySet<string>) {
   return (preferences.picks[view.id] ?? view.suggested).filter((key) => known.has(key)).slice(0, MAX_TREND_PICKS);
+}
+
+/** Each number with the dates it was measured over: its own when it was last reported on another day, else the page's. */
+export function seriesWindows(page: MetricSeriesResult | null) {
+  return new Map((page ? [page, ...(page.ownWindows ?? [])] : []).flatMap((result) => result.series.map((series) => [series.metricKey, { result, series }] as const)));
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -250,32 +250,45 @@ export function axisFromZero(definition: Pick<MetricDefinition, "aggregation" | 
 }
 
 /** "Jul 20 – Oct 16"; years appear only when the range crosses one. */
-export function rangeLabel(from: string, to: string) {
-  const style = from.slice(0, 4) === to.slice(0, 4) ? "axis" : "full";
+export function rangeLabel(from: string, to: string, withYear = from.slice(0, 4) !== to.slice(0, 4)) {
+  const style = withYear ? "full" : "axis";
   return `${bucketLabel(from, "day", style)} – ${bucketLabel(to, "day", style)}`;
 }
 
 export type TrendChange = { direction: "up" | "down" | "same"; label: string; tone: "good" | "bad" | "neutral" };
+
+/** Daily social reports need recorded zeroes on quiet days. Reddit DMs are logged by session. */
+export function isDailySocialMetric(definition: Pick<MetricDefinition, "aggregation" | "source" | "key">) {
+  return definition.aggregation === "sum" && ["instagram", "linkedin", "youtube", "reddit"].includes(definition.source)
+    && !definition.key.startsWith("reddit.dm_") && definition.key !== "reddit.dms_sent";
+}
+
+/** Overview already receives a percentage. A missing baseline and a flat period are different. */
+export function overviewChange(delta: number | null) {
+  if (delta === null) return { direction: undefined, label: "30D" };
+  if (delta === 0) return { direction: undefined, label: "No change" };
+  const amount = Math.abs(delta).toFixed(1);
+  return { direction: delta > 0 ? "up" : "down", label: `${delta > 0 ? "↑" : "↓"} ${amount === "0.0" ? "<0.1" : amount}%` };
+}
 
 /**
  * "▲ +4.1%", "▼ −1.4 points", "▲ <0.1%" for a real but tiny move, or "Same as
  * previous" only when nothing changed; null when there is nothing to compare with.
  */
 export function trendChange(definition: Pick<MetricDefinition, "unit" | "higherIsBetter">, current: number | null, previous: number | null): TrendChange | null {
-  if (current === null || previous === null) return null;
+  if (current === null || previous === null || !Number.isFinite(current) || !Number.isFinite(previous)) return null;
   if (current === previous) return { direction: "same", label: "Same as previous", tone: "neutral" };
   const ratio = definition.unit === "ratio";
-  if (!ratio && previous === 0) return null;
+  const up = current > previous;
+  const direction = up ? "up" : "down";
+  const sign = up ? "▲ +" : "▼ −";
+  const tone = up === definition.higherIsBetter ? "good" : "bad";
+  if (!ratio && previous === 0) return { direction, label: `${sign}${formatMetricValue(Math.abs(current), definition.unit)} from 0`, tone };
   const amount = ratio ? (current - previous) * 100 : ((current - previous) / previous) * 100;
-  const up = amount > 0;
   const unit = ratio ? " points" : "%";
   const shown = Math.abs(amount).toFixed(1);
-  if (shown === "0.0") return { direction: up ? "up" : "down", label: `${up ? "▲" : "▼"} <0.1${unit}`, tone: "neutral" };
-  return {
-    direction: up ? "up" : "down",
-    label: `${up ? "▲ +" : "▼ −"}${shown}${unit}`,
-    tone: up === definition.higherIsBetter ? "good" : "bad",
-  };
+  if (shown === "0.0") return { direction, label: `${up ? "▲" : "▼"} <0.1${unit}`, tone: "neutral" };
+  return { direction, label: `${sign}${shown}${unit}`, tone };
 }
 
 /** What a number's data rests on: a rate is only as known as its denominator (close rate needs calls held). */
@@ -413,7 +426,7 @@ export function formatMetricValue(value: number | null, unit: MetricUnit, style:
   }
   const formatted = new Intl.NumberFormat("en-US", {
     notation: style === "compact" && Math.abs(value) >= 10_000 ? "compact" : "standard",
-    maximumFractionDigits: unit === "hours" ? 1 : style === "compact" ? 1 : 0,
+    maximumFractionDigits: unit === "hours" ? 2 : style === "compact" ? 1 : 0,
   }).format(value);
   return unit === "hours" ? `${formatted} h` : formatted;
 }

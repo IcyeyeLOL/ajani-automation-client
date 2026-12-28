@@ -20,7 +20,7 @@ export async function GET(request: Request) {
   if (await isSampleMode()) return json({ error: "Sample data was switched on in another tab. Refresh the page to see it." }, 409);
 
   try {
-    return json(await loadMetricSeries(query.data), 200);
+    return json(await loadMetricSeries(query.data, "trends"), 200);
   } catch (error) {
     const code = error && typeof error === "object" && "code" in error ? error.code : "series_unavailable";
     console.error("Metric series unavailable", { code });

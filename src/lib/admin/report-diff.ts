@@ -146,9 +146,12 @@ function sameOnTwoPlatforms(rows: MergedReportRow[]) {
  */
 function findCopies(rows: MergedReportRow[], saved: SavedValue[], metrics: ReadonlyMap<string, PlanMetric>): RemovalProposal[] {
   const imported = new Set(rows.map((row) => keyOf(row.metricKey, row.date)));
-  const covered = new Set(rows.map((row) => `${sourceOf(row.metricKey)}|${row.date}`));
+  // Unverified readings can protect an existing number, but cannot justify
+  // a removal on either side of a cross-platform match.
+  const confirmed = rows.filter((row) => !row.doubt);
+  const covered = new Set(confirmed.map((row) => `${sourceOf(row.metricKey)}|${row.date}`));
   const byNameDay = new Map<string, MergedReportRow[]>();
-  for (const row of rows) byNameDay.set(`${nameOf(row.metricKey)}|${row.date}`, [...(byNameDay.get(`${nameOf(row.metricKey)}|${row.date}`) ?? []), row]);
+  for (const row of confirmed) byNameDay.set(`${nameOf(row.metricKey)}|${row.date}`, [...(byNameDay.get(`${nameOf(row.metricKey)}|${row.date}`) ?? []), row]);
   const proposals = new Map<string, RemovalProposal>();
   for (const item of saved) {
     if (item.synced || imported.has(keyOf(item.metricKey, item.date)) || !covered.has(`${sourceOf(item.metricKey)}|${item.date}`)) continue;

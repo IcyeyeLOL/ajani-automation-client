@@ -73,6 +73,22 @@ describe("saving reviewed report rows", () => {
     ]);
   });
 
+  it("checks calls against both saved and imported answers before writing any rows", async () => {
+    const date = "2026-10-08";
+    const calls = { metricKey: "cold_calls.dials", date, value: 3 };
+    const positive = { metricKey: "cold_calls.positive_replies", date, value: 2 };
+    const neutral = { metricKey: "cold_calls.neutral_replies", date, value: 2 };
+    mocks.loadMetricCatalog.mockResolvedValue({
+      status: "available", today: date, metrics: [calls, positive, neutral].map(({ metricKey }) => definition(metricKey)),
+    });
+    expect(await save([calls, positive, neutral])).toMatchObject({ status: "error", message: expect.stringContaining("Answers (4)") });
+    mocks.loadSavedValues.mockResolvedValue([calls, neutral]);
+    expect((await save([positive])).status).toBe("error");
+    expect(mocks.loadSavedValues).toHaveBeenLastCalledWith(expect.arrayContaining([calls.metricKey, neutral.metricKey]), expect.any(String), expect.any(String));
+    expect(mocks.rpc).not.toHaveBeenCalled();
+    expect((await save([positive], { removals: [neutral] })).status).toBe("success");
+  });
+
   it("checks the rows again instead of trusting the browser", async () => {
     for (const rows of [
       [{ metricKey: "tiktok.views", date: "2026-10-08", value: 1 }],

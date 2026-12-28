@@ -16,7 +16,7 @@ import { Connections } from "@/components/admin/connections-panel";
 import { LogOutreachPanel, OutreachChannels } from "@/components/admin/outreach-channels-panel";
 import { DemandBars, SystemHealth, VariantChart } from "@/components/admin/section-charts";
 import { initialAdminActionState } from "@/app/admin/action-state";
-import { axisLabels, axisTicks, dayCount, formatMetricValue, goalProgress, goalRateLabel, isEarlyTracking, type GoalProgress, type GoalStatus, type TrendViewId } from "@/lib/admin/metric-query";
+import { axisLabels, axisTicks, dayCount, formatMetricValue, goalProgress, goalRateLabel, isEarlyTracking, overviewChange, type GoalProgress, type GoalStatus, type TrendViewId } from "@/lib/admin/metric-query";
 import { optionLabel, plural } from "@/lib/admin/display-labels";
 import { OUTREACH_CHANNELS } from "@/lib/admin/outreach-channels";
 import { renewSignIn, withRenewedSignIn } from "@/lib/admin/fresh-session";
@@ -304,8 +304,9 @@ function goalMeta(goal: Goal, today: string) {
 }
 
 function MetricCard({ item }: { item: AdminMetric }) {
+  const change = overviewChange(item.delta);
   return <article className={`admin-metric-card tone-${item.tone}`}>
-    <div><span>{item.label}</span>{item.delta === null ? <small>30D</small> : <small className={item.delta >= 0 ? "up" : "down"}>{item.delta >= 0 ? "↑" : "↓"} {Math.abs(item.delta).toFixed(1)}%</small>}</div>
+    <div><span>{item.label}</span><small className={change.direction}>{change.label}</small></div>
     <strong>{item.value}</strong><p>{item.detail}</p>
   </article>;
 }

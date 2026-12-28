@@ -52,7 +52,7 @@ describe("admin metric series route", () => {
 
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("private, no-store");
-    expect(mocks.rpc).toHaveBeenCalledWith("load_analytics_series", {
+    expect(mocks.rpc).toHaveBeenCalledWith("load_trend_series", {
       p_metric_keys: ["youtube.views", "outreach.reply_rate"],
       p_grain: "week",
       p_from: "2026-09-07",

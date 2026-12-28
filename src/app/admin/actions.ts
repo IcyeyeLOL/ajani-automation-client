@@ -393,11 +393,15 @@ export async function saveReportValuesAction(_state: AdminActionState, formData:
 
   // The store as it is now: a removal must still hold the value the owner saw,
   // and a row that looks wrong next to the saved numbers must have been ticked on purpose.
+  const keys = new Set([...values, ...removing].map((row) => row.metricKey));
+  const callKeys = [COLD_CALL_DIALS, ...COLD_CALL_ANSWERS];
+  const callDates = new Set([...values, ...removing].filter((row) => callKeys.includes(row.metricKey)).map((row) => row.date));
+  if (callDates.size) for (const key of callKeys) keys.add(key);
   let saved: SavedValue[];
   try {
     const dates = [...values, ...removing].map((row) => row.date).sort();
     saved = await loadSavedValues(
-      [...new Set([...values, ...removing].map((row) => row.metricKey))],
+      [...keys],
       shiftDay(dates[0], -REPORT_COMPARE_DAYS), shiftDay(dates[dates.length - 1], REPORT_COMPARE_DAYS),
     );
   } catch {
@@ -408,6 +412,21 @@ export async function saveReportValuesAction(_state: AdminActionState, formData:
     const item = current.get(`${removal.metricKey}|${removal.date}`);
     if (!item || item.synced || Math.abs(item.value - removal.value) > 1e-6) {
       return { status: "error", message: "A saved number changed after you reviewed it, so nothing was saved. Read the file again." };
+    }
+  }
+  // Validate the final state, including answers left untouched by a partial
+  // import. Run before the first batch to avoid committing half a correction.
+  if (callDates.size) {
+    const final = new Map<string, Map<string, number>>();
+    for (const row of [...saved, ...values]) {
+      if (!callDates.has(row.date) || !callKeys.includes(row.metricKey) || removed.has(`${row.metricKey}|${row.date}`)) continue;
+      const totals = final.get(row.date) ?? new Map<string, number>();
+      totals.set(row.metricKey, row.value);
+      final.set(row.date, totals);
+    }
+    for (const [date, totals] of final) {
+      const problem = coldCallAnswersProblem(totals, date, catalog.today);
+      if (problem) return { status: "error", message: problem };
     }
   }
   const index = indexSaved(saved, removed);

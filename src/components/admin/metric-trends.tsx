@@ -6,19 +6,19 @@ import { MetricLog, entryGroups, type LogRequest } from "@/components/admin/metr
 import { ReportImport } from "@/components/admin/report-import";
 import { TrendCard, TrendTable } from "@/components/admin/trend-card";
 import {
-  LEGACY_TREND_STORAGE_KEY,
+  LEGACY_TREND_STORAGE_KEYS,
   MAX_TREND_PICKS,
   TREND_GRAINS,
   TREND_STORAGE_KEY,
   bucketLabel,
   channelLabel,
-  dayCount,
   grainForPeriod,
   inView,
   isLifetimeRate,
   metricSeriesSearch,
   rangeLabel,
   readTrendPreferences,
+  seriesWindows,
   shortMetricLabel,
   sourceLabel,
   trendPeriod,
@@ -36,9 +36,9 @@ import {
 import type { MetricCatalog, MetricDefinition, MetricSeriesResult } from "@/lib/admin/metric-types";
 import { adminFetch, renewSignIn } from "@/lib/admin/fresh-session";
 // Types only: the generator itself is loaded on demand, and only while sample data is on.
-import type { sampleMetricSeries } from "@/lib/admin/sample-data";
+import type { sampleTrendSeries } from "@/lib/admin/sample-data";
 
-type SampleSeries = typeof sampleMetricSeries;
+type SampleSeries = typeof sampleTrendSeries;
 type SeriesError = { message: string; refresh: boolean };
 type SeriesState = {
   results: Record<string, MetricSeriesResult>;
@@ -106,7 +106,7 @@ export function MetricTrends({ catalog, refreshToken, sampleMode = false, openLo
     let live = true;
     // Real-mode browsers never download the sample generator.
     import("@/lib/admin/sample-data")
-      .then((sample) => { if (live) setSampleSeries(() => sample.sampleMetricSeries); })
+      .then((sample) => { if (live) setSampleSeries(() => sample.sampleTrendSeries); })
       .catch(() => { if (live) setSampleFailed(true); });
     return () => { live = false; };
   }, [sampleFailed, sampleMode, sampleSeries]);
@@ -120,11 +120,9 @@ export function MetricTrends({ catalog, refreshToken, sampleMode = false, openLo
   const result = sampleMode ? sampleResult : cacheKey ? seriesState.results[cacheKey] ?? null : null;
   const error = sampleMode ? sampleFailed && search ? { message: LOAD_FAILED, refresh: false } : null : cacheKey ? seriesState.errors[cacheKey] ?? null : null;
   const loading = Boolean(cacheKey) && !result && !error;
-  // Refetches keep the previous frame, but a failed query never shows charts
-  // from a different range or filter as if they were current, and real
-  // numbers never stand in under the sample banner while the sample loads.
-  const shown = result ?? (loading && !sampleMode ? seriesState.latest?.data ?? null : null);
-  const dimmed = loading && seriesState.latest?.search !== search;
+  // Only retain charts during a refresh of the same view. Another filter or
+  // grouping may have a different report end date as well as different totals.
+  const shown = result ?? (loading && !sampleMode && seriesState.latest?.search === search ? seriesState.latest.data : null);
 
   useEffect(() => {
     // Only a loaded catalog can confirm the view; an outage must not overwrite it.
@@ -219,8 +217,9 @@ export function MetricTrends({ catalog, refreshToken, sampleMode = false, openLo
     return null;
   };
 
-  const seriesByKey = new Map((shown?.series ?? []).map((item) => [item.metricKey, item]));
-  const span = result ? { from: result.from, to: result.to, days: dayCount(result.previousFrom, result.previousTo) } : { from, to, days: dayCount(from, to) };
+  // Exports and syncs arrive on different days, so a card may cover other dates than the page.
+  const windows = seriesWindows(shown);
+  const withYear = shown?.previousFrom.slice(0, 4) !== catalog.today.slice(0, 4);
   const period = trendPeriod(preferences.period);
   const lookup = (key: string) => definitions.get(key);
   const addButton = (className: string, label = "Add or remove numbers") => <button aria-controls="trend-picker" aria-expanded={pickerOpen} className={className} id="trend-add" onClick={() => setPickerOpen((value) => !value)} type="button">
@@ -246,7 +245,7 @@ export function MetricTrends({ catalog, refreshToken, sampleMode = false, openLo
         </label>
         <div aria-label="Show by" className="admin-trend-field" role="group"><span aria-hidden="true">Show by</span>
           <div className="admin-trend-segmented">{TREND_GRAINS.map((item) => {
-            const offered = Boolean(period.counts[item]);
+            const offered = period.grains.includes(item);
             return <button aria-pressed={grain === item} disabled={!offered} key={item} onClick={() => setPreferences((current) => ({ ...current, grain: item }))} title={offered ? undefined : "Not available for this period"} type="button">{grainNames[item]}</button>;
           })}</div>
         </div>
@@ -257,7 +256,10 @@ export function MetricTrends({ catalog, refreshToken, sampleMode = false, openLo
           </select>
         </label> : null}
       </div>
-      <p className="admin-trend-range">{rangeLabel(span.from, span.to)} · <span className="long">compared with</span><span className="short">vs</span> the {span.days} days before</p>
+      <p className="admin-trend-range" aria-live="polite">{shown ? <>
+        {rangeLabel(shown.from, shown.to, withYear)} · <span className="long">compared with</span><span className="short">vs</span> {rangeLabel(shown.previousFrom, shown.previousTo, withYear)}
+        {shown.to < catalog.today ? " · Ends on the latest reported day" : shown.ownWindows?.length ? " · Some cards end on an earlier day" : ""}
+      </> : loading ? "Loading comparison dates…" : null}</p>
     </section>
 
     {view.id === "dripify" ? <DripifyNote catalog={catalog} onNavigate={onNavigate} /> : null}
@@ -284,7 +286,7 @@ export function MetricTrends({ catalog, refreshToken, sampleMode = false, openLo
         {addButton("admin-trend-button primary", "Add a number")}
         {view.suggested.some((key) => known.has(key)) ? <button className="admin-trend-button" onClick={() => setPicks(null)} type="button">Use suggested</button> : null}
       </div>
-    </div> : error ? null : showTable && shown ? <TrendTable definitions={definitions} eyebrows={view.id === "key"} result={shown} selected={picks} /> : <section aria-busy={loading} aria-label="Charts" className={`admin-trend-grid${dimmed && shown ? " is-loading" : ""}`}>
+    </div> : error ? null : showTable && shown ? <TrendTable definitions={definitions} eyebrows={view.id === "key"} result={shown} selected={picks} /> : <section aria-busy={loading} aria-label="Charts" className={`admin-trend-grid${loading && shown ? " is-loading" : ""}`}>
       {picks.map((key) => {
         const definition = definitions.get(key);
         if (!definition) return null;
@@ -301,8 +303,8 @@ export function MetricTrends({ catalog, refreshToken, sampleMode = false, openLo
           notSplit={notSplit}
           onRemove={() => removePick(key)}
           period={period.label}
-          result={shown}
-          series={seriesByKey.get(key) ?? null}
+          result={windows.get(key)?.result ?? shown}
+          series={windows.get(key)?.series ?? null}
         />;
       })}
       {addButton("admin-trend-add")}
@@ -415,5 +417,5 @@ function initialPreferences() {
       return null;
     }
   };
-  return readTrendPreferences(read(TREND_STORAGE_KEY), read(LEGACY_TREND_STORAGE_KEY));
+  return readTrendPreferences(read(TREND_STORAGE_KEY), LEGACY_TREND_STORAGE_KEYS.map(read).find(Boolean));
 }

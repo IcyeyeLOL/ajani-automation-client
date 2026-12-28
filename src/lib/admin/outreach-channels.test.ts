@@ -31,6 +31,7 @@ const result = (dimension: string, counts: { touches: number; replies: number; r
   series: ([["outreach.touches", counts.touches], ["outreach.replies", counts.replies], ["outreach.reply_base", counts.reached], ["outreach.calls_booked", counts.calls]] as const).map(([metricKey, current]) => ({
     metricKey, values: [], numerators: null, denominators: null, current, previous: null,
     currentNumerator: null, currentDenominator: null, previousNumerator: null, previousDenominator: null, coverageFrom: null,
+    currentDays: null, previousDays: null, lastRecorded: null, previousRecorded: null, comparable: true,
   })),
 });
 

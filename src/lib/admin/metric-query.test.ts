@@ -13,17 +13,20 @@ import {
   goalProgress,
   goalRateLabel,
   grainForPeriod,
+  isDailySocialMetric,
   isEarlyTracking,
   isLifetimeRate,
   metricChange,
   metricSeriesSearch,
   missingValueLabel,
   niceCeiling,
+  overviewChange,
   parseMetricSeriesQuery,
   periodStart,
   rangeForPreset,
   rangeLabel,
   readTrendPreferences,
+  seriesWindows,
   shortBucketLabel,
   shortMetricLabel,
   sourceLabel,
@@ -34,7 +37,7 @@ import {
   trendViews,
   viewPicks,
 } from "@/lib/admin/metric-query";
-import type { Goal } from "@/lib/admin/metric-types";
+import type { Goal, MetricSeries, MetricSeriesResult } from "@/lib/admin/metric-types";
 
 describe("early tracking", () => {
   const today = "2026-10-16";
@@ -119,7 +122,7 @@ describe("trend formatting", () => {
     expect(formatMetricValue(1999, "currency_cents")).toBe("$19.99");
     expect(formatMetricValue(250050, "currency_cents")).toBe("$2,500.50");
     expect(formatMetricValue(1_250_050, "currency_cents", "compact")).toBe("$12,501");
-    expect(formatMetricValue(12.25, "hours")).toBe("12.3 h");
+    expect(formatMetricValue(12.25, "hours")).toBe("12.25 h");
   });
 
   it("compares rates in points and everything else relatively, respecting direction", () => {
@@ -141,7 +144,7 @@ describe("trend periods", () => {
   const today = "2026-10-16"; // Friday
 
   it("offers only the grains each period's table allows", () => {
-    const offered = Object.fromEntries(trendPeriods.map((period) => [period.id, TREND_GRAINS.filter((grain) => period.counts[grain])]));
+    const offered = Object.fromEntries(trendPeriods.map((period) => [period.id, TREND_GRAINS.filter((grain) => period.grains.includes(grain))]));
     expect(offered).toEqual({ "7d": ["day"], "30d": ["day", "week"], "3m": ["day", "week", "month"], "6m": ["week", "month"], "12m": ["week", "month"] });
   });
 
@@ -152,27 +155,40 @@ describe("trend periods", () => {
     expect(grainForPeriod("12m", "quarter")).toBe("month");
   });
 
-  it("turns a period and grain into the existing preset range", () => {
-    expect(trendRange("3m", "week", today)).toEqual({ grain: "week", from: "2026-07-20", to: today });
+  it("keeps exact rolling dates when changing the grouping, including on leap day", () => {
+    expect(trendPeriods.map(({ days }) => days)).toEqual([7, 30, 90, 180, 365]);
+    for (const { id, days, label, grains } of trendPeriods) {
+      expect(label).toBe(`Last ${days} days`);
+      for (const end of [today, "2024-02-29", "2027-01-01"]) {
+        for (const grain of grains) {
+          const bounds = trendRange(id, grain, end);
+          expect(bounds).toEqual({ grain, ...rangeForPreset("day", days, end) });
+          expect(dayCount(bounds.from, bounds.to)).toBe(days);
+        }
+      }
+    }
+    expect(trendRange("3m", "week", today)).toEqual({ grain: "week", from: "2026-07-19", to: today });
     expect(trendRange("7d", "day", today)).toEqual({ grain: "day", ...rangeForPreset("day", 7, today) });
-    expect(trendRange("12m", "month", today)).toEqual({ grain: "month", from: "2025-11-01", to: today });
+    expect(trendRange("12m", "month", today)).toEqual({ grain: "month", from: "2025-10-17", to: today });
     expect(trendRange("6m", "day", today).grain).toBe("week");
   });
 
   it("labels the range without the year unless it crosses one", () => {
     expect(rangeLabel("2026-07-20", today)).toBe("Jul 20 – Oct 16");
     expect(rangeLabel("2025-11-01", today)).toBe("Nov 1, 2025 – Oct 16, 2026");
+    expect(rangeLabel("2025-12-25", "2025-12-31", true)).toBe("Dec 25, 2025 – Dec 31, 2025");
   });
 });
 
 describe("trend saved view", () => {
   const known = new Set(["sales.deals_won", "linkedin.followers", "youtube.views", "revenue.mrr"]);
 
-  it("starts on Key numbers, last 3 months by week", () => {
-    expect(readTrendPreferences(null, null)).toEqual({ view: "key", period: "3m", grain: "week", picks: {} });
+  it("starts on Key numbers, last 7 days, and leaves saved periods alone", () => {
+    expect(readTrendPreferences(null, null)).toEqual({ view: "key", period: "7d", grain: "day", picks: {} });
+    expect(readTrendPreferences({ period: "3m", grain: "month" }, null)).toMatchObject({ period: "3m", grain: "month" });
   });
 
-  it("restores a v3 view, dropping unknown views, duplicates and anything that is not a metric key", () => {
+  it("restores a saved view, dropping unknown views, duplicates and anything that is not a metric key", () => {
     const stored = { view: "linkedin", period: "12m", grain: "month", picks: { linkedin: ["linkedin.followers", "linkedin.followers", "retired.metric", 7, "not a key"], bogus: ["revenue.mrr"], key: "not a list" } };
     expect(readTrendPreferences(stored, null)).toEqual({ view: "linkedin", period: "12m", grain: "month", picks: { linkedin: ["linkedin.followers", "retired.metric"] } });
     expect(readTrendPreferences({ view: "nope", period: "7d", grain: "month" }, null)).toEqual({ view: "key", period: "7d", grain: "day", picks: {} });
@@ -189,17 +205,14 @@ describe("trend saved view", () => {
     expect(viewPicks(read, trendViews[0], known)).toEqual(["linkedin.followers"]);
   });
 
-  it("migrates v2 once: its metrics become Key numbers and its range the nearest period", () => {
-    const legacy = (grain: string, count: number) => ({ grain, count, metrics: ["youtube.views", "unknown.metric", "sales.deals_won"] });
-    // Not filtered by the catalog, so a migration during an outage keeps every v2 key.
-    expect(readTrendPreferences(null, legacy("week", 12))).toEqual({ view: "key", period: "3m", grain: "week", picks: { key: ["youtube.views", "unknown.metric", "sales.deals_won"] } });
-    expect(readTrendPreferences(null, legacy("week", 26))).toMatchObject({ period: "6m", grain: "week" });
-    expect(readTrendPreferences(null, legacy("week", 52))).toMatchObject({ period: "12m", grain: "week" });
-    expect(readTrendPreferences(null, legacy("day", 90))).toMatchObject({ period: "30d", grain: "day" });
-    for (const grain of ["month", "quarter", "year"]) expect(readTrendPreferences(null, legacy(grain, 8))).toMatchObject({ period: "12m", grain: "month" });
-    // v3 wins once it exists.
-    expect(readTrendPreferences({ view: "key", period: "7d", grain: "day", picks: {} }, legacy("week", 52)).period).toBe("7d");
-    expect(readTrendPreferences(null, { grain: "fortnight", metrics: [] }).picks).toEqual({});
+  it("reopens an older saved view on the last 7 days once, keeping its view and picks", () => {
+    const v3 = { view: "instagram", period: "3m", grain: "week", picks: { instagram: ["instagram.views"], key: ["revenue.mrr"] } };
+    expect(readTrendPreferences(null, v3)).toEqual({ view: "instagram", period: "7d", grain: "day", picks: v3.picks });
+    // v2 had one metric list. Not filtered by the catalog, so a migration during an outage keeps every key.
+    const v2 = { grain: "week", count: 12, metrics: ["youtube.views", "unknown.metric", "sales.deals_won"] };
+    expect(readTrendPreferences(null, v2)).toEqual({ view: "key", period: "7d", grain: "day", picks: { key: v2.metrics } });
+    // The period chosen after that is kept.
+    expect(readTrendPreferences({ ...v3, period: "12m", grain: "month" }, v2)).toEqual({ ...v3, period: "12m", grain: "month" });
     expect(readTrendPreferences(null, { grain: "week", count: 12, metrics: [] }).picks).toEqual({});
   });
 
@@ -218,9 +231,43 @@ describe("trend saved view", () => {
     expect(viewPicks({ picks: {} }, view, new Set(audience))).toEqual(audience);
     expect(viewPicks({ picks: { instagram: ["instagram.views"] } }, view, new Set(audience))).toEqual(["instagram.views"]);
   });
+
+  it("shows LinkedIn daily gains separately from total followers without changing saved picks", () => {
+    const view = trendViews.find((item) => item.id === "linkedin")!;
+    const followers = ["linkedin.followers", "linkedin.new_followers"];
+    expect(viewPicks({ picks: {} }, view, new Set(followers))).toEqual(followers);
+    expect(viewPicks({ picks: { linkedin: ["linkedin.followers"] } }, view, new Set(followers))).toEqual(["linkedin.followers"]);
+  });
+});
+
+describe("each number's own dates", () => {
+  const page = (to: string, keys: string[], ownWindows?: MetricSeriesResult[]) => ({ to, series: keys.map((metricKey) => ({ metricKey }) as MetricSeries), ownWindows }) as MetricSeriesResult;
+
+  it("reads a number over its own window when it has one, else over the page's", () => {
+    const own = page("2026-12-27", ["outreach.touches"]);
+    const windows = seriesWindows(page("2026-12-28", ["outreach.touches", "sales.deals_won"], [own]));
+    expect(windows.get("outreach.touches")).toEqual({ result: own, series: own.series[0] });
+    expect(windows.get("sales.deals_won")?.result.to).toBe("2026-12-28");
+    expect(seriesWindows(page("2026-12-28", ["sales.deals_won"])).size).toBe(1);
+    expect(seriesWindows(null).size).toBe(0);
+  });
 });
 
 describe("trend cards", () => {
+  it("requires daily coverage for social activity but not for snapshots, DMs or event logs", () => {
+    const daily = (key: string, aggregation: "sum" | "last" = "sum") => isDailySocialMetric({ key, aggregation, source: key.split(".")[0] });
+    for (const key of ["instagram.views", "linkedin.new_followers", "youtube.videos_published", "reddit.posts_published"]) expect(daily(key)).toBe(true);
+    for (const key of ["reddit.dm_replies", "reddit.dms_sent", "cold_calls.dials", "sales.deals_won"]) expect(daily(key)).toBe(false);
+    expect(daily("instagram.followers", "last")).toBe(false);
+  });
+
+  it("distinguishes flat, unknown and small real changes on Overview", () => {
+    expect(overviewChange(0)).toEqual({ direction: undefined, label: "No change" });
+    expect(overviewChange(null)).toEqual({ direction: undefined, label: "30D" });
+    expect(overviewChange(-0.01)).toEqual({ direction: "down", label: "↓ <0.1%" });
+    expect(overviewChange(4.1)).toEqual({ direction: "up", label: "↑ 4.1%" });
+  });
+
   it("strips the platform and lifetime wording that the card already shows", () => {
     expect(shortMetricLabel("LinkedIn followers")).toBe("Followers");
     expect(shortMetricLabel("Dripify reply rate (lifetime)")).toBe("Reply rate");
@@ -264,7 +311,12 @@ describe("trend cards", () => {
     expect(trendChange({ unit: "ratio", higherIsBetter: true }, 0.05, 0.064)).toEqual({ direction: "down", label: "▼ −1.4 points", tone: "bad" });
     expect(trendChange({ unit: "count", higherIsBetter: false }, 80, 100)).toEqual({ direction: "down", label: "▼ −20.0%", tone: "good" });
     expect(trendChange({ unit: "count", higherIsBetter: true }, 0, 0)).toEqual({ direction: "same", label: "Same as previous", tone: "neutral" });
-    expect(trendChange({ unit: "count", higherIsBetter: true }, 5, 0)).toBeNull();
+    expect(trendChange({ unit: "count", higherIsBetter: true }, 5, 0)).toEqual({ direction: "up", label: "▲ +5 from 0", tone: "good" });
+    expect(trendChange({ unit: "count", higherIsBetter: false }, 5, 0)?.tone).toBe("bad");
+    expect(trendChange({ unit: "hours", higherIsBetter: true }, 0.01, 0)?.label).toBe("▲ +0.01 h from 0");
+    expect(trendChange({ unit: "ratio", higherIsBetter: true }, 0.01, 0)?.label).toBe("▲ +1.0 points");
+    expect(trendChange({ unit: "count", higherIsBetter: true }, 0, 5)?.label).toBe("▼ −100.0%");
+    expect(trendChange({ unit: "count", higherIsBetter: true }, NaN, 5)).toBeNull();
     expect(trendChange({ unit: "count", higherIsBetter: true }, null, 3)).toBeNull();
   });
 

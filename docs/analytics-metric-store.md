@@ -12,11 +12,41 @@ Migrations: `supabase/migrations/20261016000000_outreach_measurement_accuracy.sq
 | `analytics_metric_daily` | Manual and connector values: one row per metric, UTC day and account (`dimension_key`, `''` = main account). |
 | `analytics_daily_values()` | Internal union of stored values and **live-derived** Ajani metrics (drafts, builds, workspaces, outreach). |
 | `load_analytics_series()` | Rolls daily values up to the requested grain and compares with the previous equal-length window. |
+| `load_trend_series()` | Trends only. Ends each number's window on the last day it was reported, then calls `load_analytics_series()` with exact dates. |
 | `load_analytics_catalog()` | Definitions, coverage dates, the 50 most recently recorded accounts/channels per metric, account display labels, recent manual entries. |
 | `upsert_analytics_metric_values()` / `delete_analytics_metric_value()` | The only write paths. Validating and audited in `admin_activity_log`. |
 | `analytics_dimension_labels` / `upsert_analytics_dimension_labels()` | Display names for connector accounts (Dripify campaign names). Display only; written by connectors. |
 
-All functions are `security definer`, revoked from `anon`/`authenticated`, and executable by `service_role` only. `service_role` can read the tables but cannot write them directly, so every write goes through validation.
+The server calls the reporting functions as `service_role`. The new Trends wrapper uses `security invoker` and is revoked from `public`, `anon` and `authenticated`. The role can read the metric tables and writes through validating RPCs.
+
+### How Trends compares periods
+
+Apply `20261223033233_trend_comparison_coverage.sql` **before** deploying the Trends route that calls `load_trend_series()`; without it every chart fails to load. The code it replaces also works on the migrated database. The migration adds the daily LinkedIn gains metric and `load_trend_series()`, and changes `load_analytics_series()`. It leaves historical entries untouched. Reimport an existing file to populate explicitly reported new followers. Identical values are skipped.
+
+One rule decides every arrow: **a number's window ends on the last day it was reported, and it gets an arrow only when both periods were really covered.** Otherwise the card keeps the number and says why there is no comparison.
+
+- **Windows** are the last 7, 30, 90, 180 or 365 days, 7 by default. Grouping by week or month never moves the dates; it only clips the first and last bars.
+- **Last reported day.** Exports and nightly syncs arrive late, so a window ending today would compare a short period with a full one.
+
+  | Number | Its window ends |
+  |---|---|
+  | Social activity (views, impressions, likes…) | on the platform's last full day of daily activity among the chosen metrics. Today never counts: it is still filling up. Publication counts, then running totals, only decide when nothing else can. |
+  | Followers, subscribers, karma | on the last day they were logged |
+  | Dripify and outreach | yesterday, until today's sync. A cold call or Reddit DM logged today moves every outreach number to today. A Dripify result typed today moves its own card and the same outreach number. |
+  | Sales, revenue, cold calls, Reddit DMs, website | today |
+
+  When every number on the page shares a day, the page ends there. Followers and other running totals don't count in that choice; they follow their platform's activity. Otherwise the page ends on the requested day, normally today. The response's `own_windows` holds every number that ends on another day, as a complete result with its own dates. `seriesWindows()` picks the right one for each card, and every card prints its dates. The table view keeps the page's dates.
+- **Daily social totals** need every day of both periods. `current_days` and `previous_days` count the days on which every contributing account has a value, including explicit zeroes.
+- **Running totals** need a number logged in each period, for every account. A carried-forward value alone cannot establish that a number stayed flat. A connector reads all its accounts, so one it has not seen before is new, and its totals compare as soon as each period has a sync. That holds for Dripify up to about 48 campaigns; above that its sync takes turns, and a campaign read for the first time looks new. `last_recorded` and `previous_recorded` are the two days compared.
+- **Sales, cold calls and Reddit DMs** are logged only when something happens, so quiet days are fine. A comparison that starts before the first record is not: `previous` is then null and `coverage_from` says when counting began. Without this the first weeks of tracking always look like growth. Outreach follows the same rule.
+- **Dripify's synced counts** are different: each night holds everything since the sync before it, zeroes included, so a missing night means no sync ran.
+  - They compare only when a sync ran on the last day of each period and on the day before each period began. Otherwise one period holds part of the other's activity, `sync_gap` is true and the card says a sync is missing or still due. A night missed inside a period does no harm.
+  - The rule covers `dripify.new_contacted`, `new_accepted` and `new_replies`, plus `outreach.touches`, `connection_requests`, `connections_accepted`, `replies` and `reply_base`, and every rate built on them. It does not cover typed results (positive replies, calls booked) or the Reddit and phone channel filters.
+  - After a cold call or Reddit DM is logged, Outreach ends today, so these numbers have no arrow until that evening's sync. The same goes for "Sync now" during the day: today counts as synced only from 22:00 UTC.
+  - Limits: runs aren't logged, so a night that was only partly read looks complete, and a daytime sync followed by a failed nightly one still counts.
+- **Rates** compare percentage points and need both parts in both periods. When a count rises from zero, the card shows the absolute gain.
+- **Known limits.** One number typed for a later day moves its platform's window, and the days between then count as missing. An old report keeps its old dates, which the card prints. After a missed Dripify sync, the next one records those days as one lump, so the daily bars can't show which day it happened.
+- A 14-day file ending on a Monday can compare Tuesday through Monday against the prior Tuesday through Monday. The import summary compares the two halves of the submitted data. The chart uses the selected dates and includes existing saved history.
 
 ### Aggregation decides how a metric rolls up
 
@@ -196,7 +226,7 @@ That file is now the regression fixture (`src/lib/admin/testing/social-combined.
 
 ### The reader (no AI)
 
-Reading is exact, instant and free, and works without an Anthropic key.
+Known daily columns work without an Anthropic key. The reader keeps CSV and TSV files local to the server even if the header is unreadable. A malformed spreadsheet never falls through to the prose reader.
 
 **What it finds:**
 
@@ -207,12 +237,14 @@ Reading is exact, instant and free, and works without an Anthropic key.
 
 **Which platform each row belongs to.** In order:
 
-1. the row's own platform cell (`platform`, `network`…, or a `channel`/`source` column whose values all name platforms);
+1. the row's own platform cell: `platform`, `network`…, or a `channel`/`source` column. Beside sales, revenue or calls, `source` usually says where a lead came from, so there it counts only when every value names a platform or log. On a table of social numbers only, one such value is enough;
 2. a heading above the table;
 3. the file name;
 4. for a single series only, columns only one platform has. This also adds a check telling the owner to untick the rows if the guess is wrong.
 
 **Rows left out, with a reason:** TikTok, Facebook, X, "Total" and unknown labels. Dripify rows too, because its sync fills those numbers.
+
+**Where a table ends.** At the next header or platform heading. Also after a blank line, unless a day or the table's own total follows, and at a row of plain words after the first day, unless its platform cell names a source. This keeps a weekly table under the daily one from being read as days. The review names the row where reading stopped.
 
 **Columns.** Each platform's columns are resolved separately.
 
@@ -225,46 +257,51 @@ Reading is exact, instant and free, and works without an Anthropic key.
 
 **Guards:**
 
-- **Repeated days.** A day listed twice for one platform, with no caller, rep or session column, is never read as daily numbers. Those rows become a list for counting.
+- **Repeated days.** Identical daily rows collapse. Distinct rows on a day without a caller, rep or session column become a list for counting. Event logs keep separate calls and payments even when their outcomes match, and so do rows on one day in a sheet that names people.
+- **Totals split by platform.** Sales, revenue and calls need one total for the day. When a table gives a day's amount on more than one platform row, that column is left out with a note, because each row is only part of the day. Under a looser heading such as `source`, only the split days are left out. In a list of calls or payments a source is where the lead came from, never the platform.
+- **File size.** A file that exceeds the 2,000-value review limit is set aside with a message asking for smaller files. The reader never saves a truncated series.
+- **Numbers.** Extra fields such as an unquoted thousands separator cannot shift a row into other metrics; empty ones from a trailing comma are ignored. `1.000` is refused, because it means a thousand in some countries and one in others. Duplicate headings that disagree leave the disputed day out. Counts must be whole and nonnegative. Money and hours allow up to two decimal places. Each operand is checked before addition.
 - **Conflicting column.** A column that gives two different numbers for the same day on two or more days is dropped whole. A single such day drops just that day.
-- **Day's change.** Columns like `new_followers` are never read as running totals. They check them instead ("LinkedIn followers rise by exactly the new_followers column on all 29 days").
+- **Daily gains.** The LinkedIn `new_followers` column fills `linkedin.new_followers` when the catalog supports it. Signed or net changes stay out of this count, and a value typed as `+3` is never a running total. The reader also compares daily changes with successive total follower counts. It never infers new followers by subtraction.
+- **Period checks.** Date ranges, explicit period totals and per-post lifetime values are excluded from daily activity. A missing amount leaves a sum incomplete. The importer rejects conflicting dates and units in document evidence where detectable. The owner still needs to check the original document.
 - **Callers.** In a cold-call log with one row per caller per day, the callers are added up. A "Total" row is checked against that sum, never added to it.
+- **Phone reply rates.** Positive phone replies require at least that many dials for the same account and date. Missing or insufficient dials suppress the affected rates in Trends, including the two outreach rates that use phone replies. Bookings and direct-message replies can occur later.
 - **Rates and percentages** are left out.
 - **Time zones** are reported per platform.
 - **Blank cells** are unknown, never zero.
-- **People.** Columns with names, emails or phones, and cells with contact details, are never read. A column of one-off values (names, companies) is never handed on.
+- **People.** Columns with names, emails or phones, and cells with contact details, are never read. Text values are handed on only from columns that sort rows into kinds, such as outcome, status or type. A name typed inside such a cell, or used as a column heading, can still reach the agent.
 
 ### Questions for the owner
 
-A column with a few possible meanings becomes a question, with its cells attached. The owner picks the metric or "Don't use them". Code copies the cells (`answeredRows`) and checks them like any other row.
+A column with a few possible meanings becomes a question, with its cells attached. The owner picks the metric or "Don't use them", and Save waits until every question has an answer, so a column is never left out unnoticed. Code copies the cells (`answeredRows`) and checks them like any other row. They replace a doubtful reading (one from a PDF, say) but never a number a file already gives for certain, and a day on which two answers disagree is dropped.
 
 ### The agent
 
 **When it runs.** Only for a spreadsheet with an unfamiliar number column or a list to count, and for PDFs, screenshots and prose.
 
-**Spreadsheet task.** The agent sees column headers, how many days each covers, the smallest, largest and total value, five sample days, and short text columns with their values and counts. It never sees the file or anyone's details.
+**Spreadsheet task.** The agent receives the filename's recognised words (platforms, calls, payments and the like), metric catalog, platform summaries, unresolved headers and sample numbers. For lists it receives column descriptions and short category values with counts. The reader filters known contact fields and notes before building this request.
 
 - It answers questions. Its pick is a suggestion; only a "certain" pick starts selected.
 - It gives counting rules for lists, and `countLog` counts them exactly.
 - Rules it marks "likely" give rows that start unticked.
-- A rule for another platform's numbers is refused.
+- A named log can fill only its own source. Conflicting rules, invalid filters and missing amounts cannot produce a partial daily count. A missing outcome blocks a filtered count for that day, while the unfiltered call count can still be used.
 
 **Document task.** For PDFs, images and prose, the agent extracts exact single-day numbers with evidence and a confidence.
 
-- "Likely" rows start unticked; "unsure" ones are dropped.
+- Every document reading starts unticked. The reviewer checks the original before selecting it. The app drops "unsure" readings and reports the omission. Unverified readings cannot justify removing a saved value.
 - It never splits 7-, 30- or 90-day totals, never reads bar heights, and never treats a post's lifetime likes as daily activity.
 - It counts posts per day only from a complete post list.
 - Money is given in dollars and converted to cents in code.
 - It never names other people.
 
-**Its one-line summary** of a file is shown only when it types no numbers of its own (dates are fine).
+The file summary uses the rows validated by the app. The model's free-form description is never displayed.
 
 **Model and limits:**
 
-- Direct Anthropic first when `AI_PRIMARY_PROVIDER=anthropic` and `ANTHROPIC_API_KEY` is set (`REPORT_IMPORT_ANTHROPIC_MODEL`, default `claude-opus-5-5`). Otherwise the AI Gateway (`REPORT_IMPORT_MODEL`, default `anthropic/claude-opus-5-5`, Anthropic only, prompt training disallowed). The Gateway's free tier can't call Claude models.
+- Direct Anthropic first when `AI_PRIMARY_PROVIDER=anthropic` and `ANTHROPIC_API_KEY` is set (`REPORT_IMPORT_ANTHROPIC_MODEL`, default `claude-opus-5-5`). Otherwise the AI Gateway (`REPORT_IMPORT_MODEL`, default `anthropic/claude-opus-5.5`, Anthropic only, prompt training disallowed). Each provider requires valid credentials and model access.
 - Effort `medium` (`low` for conclusions), `maxRetries: 0`.
 - One deadline per request: 55 s of the route's 60 s. A second provider is tried only with 15 s or more left.
-- Prompt versions are `report-import-v4` and `report-conclusion-v2`. Logs record the task, timings and token counts, never values.
+- Prompt versions are `report-import-v6` and `report-conclusion-v3`. Logs record the task, timings and token counts, never values.
 
 **Without a working key:**
 
@@ -302,7 +339,7 @@ For the incident this is exactly the 30 wrong Instagram follower counts. Proposa
 - posts published;
 - start and end of each running total.
 
-Next to that: how the platform was decided, time zones, blank columns and checks. The agent's take (`/admin/reports/conclude`) arrives a few seconds later. It may use numbers only as fact ids `{fN}`, which code fills in, and `renderNote` throws away any take that types a digit.
+The review also shows the platform selection, time zones, blank columns and checks. At `/admin/reports/conclude`, the agent selects up to four fact IDs and two warning IDs. The review supplies the metric name, dates, direction and value together. Unknown fact IDs invalidate the note. Unknown warnings are ignored.
 
 ### Save
 
@@ -318,6 +355,7 @@ Next to that: how the platform was decided, time zones, blank columns and checks
 - each removal still holds the reviewed value and wasn't synced;
 - each row the saved numbers flag (recomputed with `savedFlags`) was ticked on purpose;
 - no number is both saved and removed.
+- final cold-call answers stay within calls made for each edited day, including other saved outcomes.
 
 **Writes:** batches of 500 through `upsert_analytics_metric_values(..., 'manual', <admin user>)`, then each removal through `delete_analytics_metric_value`, which logs the removed value in `admin_activity_log`. A partial failure says how far it got.
 
@@ -325,7 +363,7 @@ Next to that: how the platform was decided, time zones, blank columns and checks
 
 ### Several files, safety, overlap and Muse
 
-- **Several files.** Each file is its own request, three at a time, so every request stays under Vercel's 4.5 MB body limit and 60-second budget. Files over 4 MB are not sent. Results are combined into one review that names each number's file. Files that agree on a metric and day count once. Files that disagree drop that day, listed under "Not imported".
+- **Several files.** Each file is its own request, three at a time, so every request stays under Vercel's 4.5 MB body limit and 60-second budget. Files over 4 MB are not sent. Results are combined into one review that names each number's file. Files that agree on a metric and day count once, keeping the reading without a doubt. Files that disagree drop that day, listed under "Not imported", and so do answered columns.
 - **The file is data, not instructions.** A PDF or image is sent as a file part, and prose inside a `<report>` block, under instructions to ignore any instructions it contains. The answer must match a zod schema. Files are never stored.
 - **Known overlap.** YouTube's hand-logged metrics are also written by the YouTube connector. An imported YouTube day replaces a synced one until the next sync re-reads it (the last 7 days). The review marks such replacements.
 - **What to ask Muse.** Muse has no API, so the panel carries a copyable prompt (`MUSE_PROMPT`). It asks for:
@@ -333,7 +371,7 @@ Next to that: how the platform was decided, time zones, blank columns and checks
   - blank cells instead of estimates;
   - the time zone;
   - totals in a separate file;
-  - a `platform` column on every row when LinkedIn numbers are included.
+  - a `platform` column on every row when LinkedIn numbers are included, with LinkedIn's own words (`impressions`, `engagements`) as column names, which are read without a question.
 
   Muse's Oct 17, 2026 summary PDF gave only today's followers, posts per day and two printed daily reach values. Muse also reported no daily follower history, so follower trends start from the counts logged from now on.
 
@@ -365,7 +403,7 @@ The catalog was checked against the owner's notes, the Growth Goal Sheet and the
 - **X retired.** No note shows X in use. Its definitions are inactive and their data is kept.
 - **Overview money cards removed.** "Quoted pipeline" and "Monthly retainers" read `build_request_quotes` and `billing_subscriptions`, which nothing writes, so they always showed $0. The goals panel shows the revenue the owner logs.
 - **Accounts are picked, not typed.** The entry form lists existing accounts plus "Add another account…". A handle typed two ways would otherwise become two accounts whose followers add up forever. Sales and revenue have no account field.
-- **Trends defaults follow the goals:** clients signed, revenue collected, MRR, LinkedIn followers, calls booked, Dripify reply rate, outreach touches and briefs saved. The saved-view key moved to `ajani_admin_trends_v2`. The Trends rebuild later moved it to `ajani_admin_trends_v3`, with up to 8 picks per view; it migrates v2 picks into the "Key numbers" view and keeps saved keys even while the catalog is unavailable.
+- **Trends defaults follow the goals:** clients signed, revenue collected, MRR, LinkedIn followers, calls booked, Dripify reply rate, outreach touches and briefs saved. The saved-view key moved to `ajani_admin_trends_v2`. The Trends rebuild later moved it to `ajani_admin_trends_v3`, with up to 8 picks per view; it migrates v2 picks into the "Key numbers" view and keeps saved keys even while the catalog is unavailable. It is now `ajani_admin_trends_v4`: an older saved view keeps its picks and reopens once on the last 7 days, because it was saved when Trends opened on 90 days, which cannot be compared until 180 days are recorded.
 
 Known limits, not changed: brief → build conversion reads low for the newest periods because recent briefs have had less time to convert. Comparisons assume manual numbers are logged as regularly in both windows. Outreach periods before the first logged batch read 0. Entry dates (Log numbers and Experiments) default to the browser's own day, set after hydration; the stored days are still UTC.
 

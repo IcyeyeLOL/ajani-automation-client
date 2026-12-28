@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { answeredRows, mergeReports, storeValue, type ReportQuestion, type ReportReadResult } from "@/lib/admin/report-merge";
+import { answeredRows, mergeReports, reviewRows, storeValue, type ReportQuestion, type ReportReadResult } from "@/lib/admin/report-merge";
 import type { MetricUnit } from "@/lib/admin/metric-types";
 
 const row = (metricKey: string, date: string, value: number, evidence = "table") => ({
@@ -33,6 +33,24 @@ describe("values in the store's unit", () => {
 });
 
 describe("combining several report files", () => {
+  it("uses a certain reading over a doubtful one, in either file order", () => {
+    const pdf = { file: "r.pdf", result: read([{ ...row("instagram.reach", "2026-10-08", 46), doubt: "Check it" }]) };
+    const csv = { file: "d.csv", result: read([row("instagram.reach", "2026-10-08", 40)]) };
+    for (const files of [[pdf, csv], [csv, pdf]]) {
+      const merged = mergeReports(files);
+      expect(merged.rows).toMatchObject([{ value: 40, doubt: null, file: "d.csv" }]);
+      expect(merged.dropped).toMatchObject([{ file: "r.pdf", reason: expect.stringContaining("less certain") }]);
+    }
+  });
+
+  it("lets an answered column replace a doubtful reading, each day once", () => {
+    const doubtful = { ...row("linkedin.impressions", "2026-10-08", 46), doubt: "Check it" };
+    const merged = mergeReports([{ file: "r.pdf", result: read([doubtful]) }, { file: "d.csv", result: read([], { questions: [question()] }) }]);
+    const answered = answeredRows(merged, new Map([[merged.questions[0].key, "linkedin.impressions"]]), "2026-10-17");
+    expect(reviewRows(merged, answered.rows).map((item) => [item.date, item.value, item.doubt])).toEqual([["2026-10-08", 20, null], ["2026-10-09", 56, null]]);
+    expect(answered.dropped).toHaveLength(1);
+  });
+
   it("puts every file's days in one sorted table and remembers which file each came from", () => {
     const merged = mergeReports([
       { file: "week-2.csv", result: read([row("instagram.reach", "2026-10-15", 90), row("instagram.followers", "2026-10-16", 73)]) },
@@ -53,6 +71,15 @@ describe("combining several report files", () => {
     ]);
     expect(merged.rows).toEqual([{ ...row("instagram.reach", "2026-10-08", 2219, "chart label"), file: "a.pdf" }]);
     expect(merged.dropped).toEqual([]);
+  });
+
+  it("lets a spreadsheet settle a day a PDF was unsure of, whichever comes first", () => {
+    const unsure = { ...row("instagram.reach", "2026-10-08", 2219, "chart label"), doubt: "Check it" };
+    const sure = row("instagram.reach", "2026-10-08", 2219, "column reach");
+    for (const files of [[unsure, sure], [sure, unsure]]) {
+      const merged = mergeReports(files.map((item, index) => ({ file: `${index}`, result: read([item]) })));
+      expect(merged.rows).toMatchObject([{ value: 2219, evidence: "column reach", doubt: null }]);
+    }
   });
 
   it("drops a day the files disagree on and says why, even when a third file agrees with one of them", () => {
@@ -98,6 +125,17 @@ describe("the owner's answers to the reader's questions", () => {
     ]);
   });
 
+  it("drop a day two files disagree on, in either order, and keep one they agree on without a note", () => {
+    const early = question({ cells: [{ date: "2026-10-08", value: 20, evidence: "a" }, { date: "2026-10-09", value: 56, evidence: "a" }] });
+    const late = question({ cells: [{ date: "2026-10-08", value: 31, evidence: "b" }, { date: "2026-10-09", value: 56, evidence: "b" }] });
+    for (const files of [[early, late], [late, early], [early, late, early]]) {
+      const merged = mergeReports(files.map((item, index) => ({ file: `${index}.csv`, result: read([], { questions: [item] }) })));
+      const { rows, dropped } = answeredRows(merged, new Map(merged.questions.map((item) => [item.key, "linkedin.impressions"])), "2026-10-17");
+      expect(rows.map((item) => [item.date, item.value])).toEqual([["2026-10-09", 56]]);
+      expect(dropped).toEqual([{ item: "LinkedIn impressions on 2026-10-08", reason: "The files give different numbers for this day" }]);
+    }
+  });
+
   it("check each number like any other row and never overwrite a day another column gives", () => {
     const money = question({
       id: "unnamed|1|collected", header: "collected", platform: null,
@@ -111,7 +149,7 @@ describe("the owner's answers to the reader's questions", () => {
     const { rows, dropped } = answeredRows(merged, new Map([["0:unnamed|1|collected", "revenue.cash_collected"]]), "2026-10-17");
     expect(rows.map((item) => [item.date, item.value])).toEqual([["2026-10-08", 125050]]);
     expect(dropped.map((note) => note.reason)).toEqual([
-      "Not a non-negative number with at most two decimals", "The date is in the future", "Older than 100 days", "Another column already gives this day",
+      "Not a non-negative number with at most two decimals", "The date is in the future", "Older than 100 days", "Another column already gives a different number for this day",
     ]);
   });
 });

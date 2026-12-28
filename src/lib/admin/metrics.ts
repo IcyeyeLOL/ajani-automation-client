@@ -38,8 +38,9 @@ export async function loadGoalBoard(): Promise<GoalBoard> {
 }
 
 /** Callers authorize first (the series route uses the non-redirecting check). */
-export async function loadMetricSeries(query: MetricSeriesQuery): Promise<MetricSeriesResult> {
-  const { data, error } = await withinDeadline(createSupabaseAdminClient().rpc("load_analytics_series", {
+export async function loadMetricSeries(query: MetricSeriesQuery, scope: "exact" | "trends" = "exact"): Promise<MetricSeriesResult> {
+  const rpc = scope === "trends" ? "load_trend_series" : "load_analytics_series";
+  const { data, error } = await withinDeadline(createSupabaseAdminClient().rpc(rpc, {
     p_metric_keys: query.metrics,
     p_grain: query.grain,
     p_from: query.from,
@@ -149,7 +150,14 @@ export function shapeMetricSeries(raw: unknown): MetricSeriesResult {
       previousNumerator: numberOrNull(row.previous_numerator),
       previousDenominator: numberOrNull(row.previous_denominator),
       coverageFrom: nullableString(row.coverage_from),
+      currentDays: numberOrNull(row.current_days),
+      previousDays: numberOrNull(row.previous_days),
+      lastRecorded: nullableString(row.last_recorded),
+      previousRecorded: nullableString(row.previous_recorded),
+      comparable: row.comparable === true,
+      syncGap: row.sync_gap === true,
     })),
+    ...(Array.isArray(payload.own_windows) ? { ownWindows: rows(payload.own_windows).map(shapeMetricSeries) } : {}),
   };
 }
 

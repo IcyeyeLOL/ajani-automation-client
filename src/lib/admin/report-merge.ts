@@ -87,28 +87,36 @@ export type MergedReports = {
 };
 
 const MAX_NOTES = 100;
+const UNSURE_REPLACED = "A less certain reading gave a different number, so the certain one was used";
+const rowKey = (row: { metricKey: string; date: string }) => `${row.metricKey}|${row.date}`;
 
-/** Combines what each file said. A metric-day the files disagree on is dropped, so a guess never wins. */
+/**
+ * Combines what each file said. A certain reading beats a doubtful one, such as
+ * a number read from a PDF. When equally sure readings disagree, the day is
+ * dropped, so a guess never wins.
+ */
 export function mergeReports(reads: Array<{ file: string; result: ReportReadResult }>): MergedReports {
-  const found = new Map<string, { row: MergedReportRow; conflict: boolean }>();
+  const rows: MergedReportRow[] = [];
   const conflicts: MergedReportNote[] = [];
-  for (const { file, result } of reads) {
-    for (const row of result.rows) {
-      const key = `${row.metricKey}|${row.date}`;
-      const earlier = found.get(key);
-      if (!earlier) found.set(key, { row: { ...row, file }, conflict: false });
-      else if (earlier.row.value !== row.value && !earlier.conflict) {
-        earlier.conflict = true;
-        conflicts.push({ item: `${row.label} on ${row.date}`, reason: "The files give different numbers for this day" });
-      }
+  const readings = reads.flatMap(({ file, result }) => result.rows.map((row) => ({ ...row, file })));
+  for (const list of Map.groupBy(readings, rowKey).values()) {
+    const certain = list.filter((row) => !row.doubt);
+    const surest = certain.length ? certain : list;
+    const item = `${list[0].label} on ${list[0].date}`;
+    if (surest.some((row) => row.value !== surest[0].value)) {
+      conflicts.push({ item, reason: "The files give different numbers for this day" });
+      continue;
     }
+    rows.push(surest[0]);
+    const other = list.find((row) => row.value !== surest[0].value);
+    if (other) conflicts.push({ item, reason: UNSURE_REPLACED, file: other.file });
   }
   const dates = new Set(reads.map(({ result }) => result.reportDate));
   return {
     files: reads.map(({ file }) => file),
     notes: reads.filter(({ result }) => result.note).map(({ file, result }) => ({ file, note: result.note, method: result.method, agent: result.agent })),
     reportDate: dates.size === 1 ? reads[0]?.result.reportDate ?? null : null,
-    rows: [...found.values()].filter((entry) => !entry.conflict).map((entry) => entry.row)
+    rows: rows
       .sort((a, b) => a.metricKey.localeCompare(b.metricKey) || a.date.localeCompare(b.date)),
     questions: reads.flatMap(({ file, result }, index) => result.questions.map((question) => ({ ...question, file, key: `${index}:${question.id}` }))),
     groups: reads.flatMap(({ file, result }) => result.groups.map((group) => ({ ...group, file }))),
@@ -119,13 +127,13 @@ export function mergeReports(reads: Array<{ file: string; result: ReportReadResu
 
 /**
  * The rows the owner's answers add: each answered column's numbers as the
- * metric picked, checked like every other row. A day another column or file
- * already gives is left out rather than overwritten.
+ * metric picked, checked like every other row. A day the file already gives for
+ * certain is never overwritten, and a day two answers disagree on is dropped.
  */
 export function answeredRows(merged: Pick<MergedReports, "rows" | "questions">, answers: ReadonlyMap<string, string>, today: string) {
   const earliest = shiftDay(today, -REPORT_MAX_DAYS_BACK);
-  const taken = new Set(merged.rows.map((row) => `${row.metricKey}|${row.date}`));
-  const rows: MergedReportRow[] = [];
+  const certain = new Map(merged.rows.filter((row) => !row.doubt).map((row) => [rowKey(row), row.value]));
+  const found = new Map<string, { row: MergedReportRow; conflict: boolean }>();
   const dropped: MergedReportNote[] = [];
   for (const question of merged.questions) {
     const choice = question.choices.find((item) => item.metricKey === answers.get(question.key));
@@ -140,12 +148,31 @@ export function answeredRows(merged: Pick<MergedReports, "rows" | "questions">, 
         continue;
       }
       const key = `${choice.metricKey}|${cell.date}`;
-      if (taken.has(key)) { dropped.push({ item, reason: "Another column already gives this day", file: question.file }); continue; }
-      taken.add(key);
-      rows.push({ ...choice, date: cell.date, value, evidence: cell.evidence, doubt: null, file: question.file });
+      if (certain.has(key)) {
+        if (certain.get(key) !== value) dropped.push({ item, reason: "Another column already gives a different number for this day", file: question.file });
+        continue;
+      }
+      const earlier = found.get(key);
+      if (!earlier) found.set(key, { row: { ...choice, date: cell.date, value, evidence: cell.evidence, doubt: null, file: question.file }, conflict: false });
+      else if (earlier.row.value !== value && !earlier.conflict) {
+        earlier.conflict = true;
+        dropped.push({ item, reason: `The ${earlier.row.file === question.file ? "columns" : "files"} give different numbers for this day` });
+      }
     }
   }
+  const rows = [...found.values()].filter((entry) => !entry.conflict).map((entry) => entry.row);
+  const answered = new Map(rows.map((row) => [rowKey(row), row.value]));
+  for (const row of merged.rows) {
+    const value = answered.get(rowKey(row));
+    if (value !== undefined && value !== row.value) dropped.push({ item: `${row.label} on ${row.date}`, reason: UNSURE_REPLACED, file: row.file });
+  }
   return { rows, dropped };
+}
+
+/** Every row to review, each metric and day once: an answered column replaces a doubtful reading. */
+export function reviewRows(merged: Pick<MergedReports, "rows">, answered: MergedReportRow[]) {
+  const keys = new Set(answered.map(rowKey));
+  return [...merged.rows.filter((row) => !keys.has(rowKey(row))), ...answered];
 }
 
 export function shiftDay(date: string, days: number) {

@@ -61,6 +61,28 @@ describe("metric catalog", () => {
 });
 
 describe("metric series", () => {
+  it("preserves partial totals and distinguishes missing coverage from zero days", () => {
+    const result = shapeMetricSeries({ buckets: [], series: [
+      { metric_key: "instagram.views", current: 80, previous: 10, current_days: "7", previous_days: 1, comparable: false },
+      { metric_key: "instagram.reach", current_days: 0, previous_days: 0 },
+      { metric_key: "linkedin.followers", last_recorded: "2026-10-15", previous_recorded: "2026-10-08", comparable: true },
+      { metric_key: "outreach.touches", current: 70, previous: 30, comparable: false, sync_gap: true },
+    ] });
+    expect(result.series[0]).toMatchObject({ current: 80, previous: 10, currentDays: 7, previousDays: 1, comparable: false });
+    expect(result.series[1]).toMatchObject({ current: null, currentDays: 0, previousDays: 0, comparable: false });
+    expect(result.series[2]).toMatchObject({ currentDays: null, previousDays: null, lastRecorded: "2026-10-15", previousRecorded: "2026-10-08", comparable: true });
+    expect(result.series[1].previousRecorded).toBeNull();
+    expect(result.series.map((item) => item.syncGap)).toEqual([false, false, false, true]);
+    expect(result.ownWindows).toBeUndefined();
+  });
+
+  it("shapes the numbers that have their own dates like the page's", () => {
+    const own = { from: "2026-12-22", to: "2026-12-28", buckets: [{ start: "2026-12-22", end: "2026-12-28" }], series: [{ metric_key: "linkedin.followers", values: ["2719"], current: "2719" }] };
+    const page = shapeMetricSeries({ from: "2026-12-21", to: "2026-12-27", buckets: [], series: [], own_windows: [own] });
+    expect(page.ownWindows).toEqual([shapeMetricSeries(own)]);
+    expect(page.ownWindows?.[0]).toMatchObject({ to: "2026-12-28", series: [{ values: [2719], current: 2719 }] });
+  });
+
   it("keeps one value per bucket and preserves unknown values as null", () => {
     const series = shapeMetricSeries({
       grain: "month", from: "2026-08-01", to: "2026-10-16", previous_from: "2026-05-17", previous_to: "2026-07-31", today: "2026-10-16", dimension: null,

@@ -96,6 +96,16 @@ export type MetricSeries = {
   previousDenominator: number | null;
   /** Tracking start for metrics with limited history; earlier periods are unknown. */
   coverageFrom: string | null;
+  /** Fully recorded days across contributing accounts. Null for snapshots and event logs. */
+  currentDays: number | null;
+  previousDays: number | null;
+  /** Running totals: the newest day logged by the end of this period and of the one before it. */
+  lastRecorded: string | null;
+  previousRecorded: string | null;
+  /** Partial totals are useful, but cannot support a directional claim. */
+  comparable: boolean;
+  /** A missed Dripify sync on the edge of a period: its counts can't be dated exactly. */
+  syncGap?: boolean;
 };
 
 export type MetricSeriesResult = {
@@ -108,6 +118,8 @@ export type MetricSeriesResult = {
   dimension: string | null;
   buckets: MetricBucket[];
   series: MetricSeries[];
+  /** Trends only: numbers last reported on another day than `to`, each in its own window. */
+  ownWindows?: MetricSeriesResult[];
 };
 
 export type MetricSeriesQuery = {

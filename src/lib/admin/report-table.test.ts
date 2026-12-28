@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { answerQuestions, countLog, parseTable, readDailyTable, type TableValue } from "@/lib/admin/report-table";
+import { answerQuestions, countLog, parseNumber, parseTable, readDailyTable, type TableValue } from "@/lib/admin/report-table";
 import { SAMPLE_DEFINITIONS } from "@/lib/admin/sample-data";
 import { SOCIAL_COMBINED_CSV as COMBINED } from "@/lib/admin/testing/social-combined";
 
-// The real catalog's hand-logged numbers, so header matching is tested against real keys and labels.
-const metrics = SAMPLE_DEFINITIONS.filter((metric) => metric.entryMode === "manual" && metric.unit !== "ratio");
+// The catalog before LinkedIn added daily gains must still import older reports safely.
+const metrics = SAMPLE_DEFINITIONS.filter((metric) => metric.entryMode === "manual" && metric.unit !== "ratio" && metric.key !== "linkedin.new_followers");
 const read = (text: string, fileName = "numbers.csv", platform?: string) => readDailyTable(text, fileName, metrics, { platform })!;
 const pairs = (text: string, fileName?: string) => read(text, fileName).values.map((value) => [value.metricKey, value.date, value.value]);
 const totals = (values: TableValue[]) => {
@@ -55,12 +55,27 @@ describe("reading a file that mixes platforms", () => {
     expect(answerQuestions(result.questions, new Map([[result.questions[0].id, "instagram.views"]]))).toEqual([]);
   });
 
+  it("reads LinkedIn's own column names without a question, beside Instagram's", () => {
+    const named = readDailyTable([
+      "platform,date,day_timezone,followers,reach,views,viewers,interactions,new_followers,impressions,engagements",
+      "instagram,2026-12-26,America/Chicago,,40,300,120,12,,,",
+      "instagram,2026-12-27,America/Chicago,,35,210,90,8,,,",
+      "linkedin,2026-12-26,UTC,2717,,,,,2,180,3",
+      "linkedin,2026-12-27,UTC,2719,,,,,2,95,0",
+    ].join("\n"), "social.csv", SAMPLE_DEFINITIONS.filter((metric) => metric.entryMode === "manual" && metric.unit !== "ratio"))!;
+    expect(named.questions).toEqual([]);
+    expect(named.values.filter((value) => value.metricKey.startsWith("linkedin.") && value.date === "2026-12-27").map((value) => [value.metricKey, value.value])).toEqual([
+      ["linkedin.followers", 2719], ["linkedin.new_followers", 2], ["linkedin.impressions", 95], ["linkedin.engagements", 0],
+    ]);
+    expect(named.values.filter((value) => value.metricKey === "instagram.views").map((value) => value.value)).toEqual([300, 210]);
+  });
+
   it("breaks the file down by platform, with time zones and a check of the totals against the daily change", () => {
     expect(result.groups.map(({ id, label, decidedBy, rows, timeZone, from, to, blank, checks, read }) => ({ id, label, decidedBy, rows, timeZone, from, to, blank, checks, read: read.length }))).toEqual([
       { id: "instagram", label: "Instagram", decidedBy: "platform column", rows: 30, timeZone: "America/Chicago", from: "2026-09-18", to: "2026-10-17", blank: ["instagram.followers"], checks: [], read: 10 },
       {
         id: "linkedin", label: "LinkedIn", decidedBy: "platform column", rows: 30, timeZone: "UTC", from: "2026-09-18", to: "2026-10-17", blank: ["linkedin.comments"], read: 2,
-        checks: [{ ok: true, text: "LinkedIn followers rise by exactly the \"new_followers\" column on all 29 days." }],
+        checks: [{ ok: true, text: "Changes in LinkedIn followers match the \"new_followers\" column on all 29 days." }],
       },
     ]);
     // Labels (platform, time zone) are never reported as unused numbers.
@@ -128,7 +143,7 @@ Last 7 days,2202
   it("works out a single series' platform from columns only one platform has, and says so", () => {
     const result = read("date,followers,reach,saves\n2026-10-08,73,2219,1\n2026-10-09,73,1560,5\n", "export.csv");
     expect(result.values.map((value) => value.metricKey)).toEqual(["instagram.followers", "instagram.reach", "instagram.saves", "instagram.followers", "instagram.reach", "instagram.saves"]);
-    expect(result.groups[0]).toMatchObject({ label: "Instagram", decidedBy: "columns", checks: [{ ok: true, text: "Read as Instagram: \"reach\" and \"saves\" are numbers only Instagram has. If that's wrong, untick these rows." }] });
+    expect(result.groups[0]).toMatchObject({ label: "Instagram", decidedBy: "columns", checks: [{ ok: true, text: "Read as Instagram: \"reach\" and \"saves\" are numbers only Instagram has on these charts. If that's wrong, untick these rows." }] });
     // The owner can say which platform unnamed rows are.
     expect(read("date,followers\n2026-10-08,512\n", "export.csv", "linkedin").values).toEqual([{ metricKey: "linkedin.followers", date: "2026-10-08", value: 512, evidence: "Row 2026-10-08, column \"followers\"" }]);
     expect(read("date,followers\n2026-10-08,512\n", "export.csv", "linkedin").groups[0].decidedBy).toBe("you");
@@ -225,7 +240,20 @@ Instagram,2026-10-08,73,900
   it("checks a running total against its daily change and says when they disagree", () => {
     const result = read("date,followers,new_followers\n2026-10-08,100,\n2026-10-09,102,2\n2026-10-10,103,1\n2026-10-11,110,2\n", "linkedin-daily.csv");
     expect(result.values.map((value) => value.value)).toEqual([100, 102, 103, 110]);
-    expect(result.groups[0].checks).toEqual([{ ok: false, text: "LinkedIn followers match the \"new_followers\" column on only 2 of 3 days, so some totals may be estimates." }]);
+    expect(result.groups[0].checks).toEqual([{ ok: false, text: "Changes in LinkedIn followers match the \"new_followers\" column on 2 of 3 days." }]);
+  });
+
+  it("checks signed changes without importing just the positive half of a net series", () => {
+    const catalog = SAMPLE_DEFINITIONS.filter((metric) => metric.entryMode === "manual" && metric.unit !== "ratio");
+    for (const header of ["new_followers", "net_followers"]) {
+      const csv = `date,followers,${header}\n2026-10-08,100,0\n2026-10-09,99,-1\n2026-10-10,99,0\n2026-10-11,100,1`;
+      const result = readDailyTable(csv, "linkedin.csv", catalog)!;
+      expect(result.values.map(({ metricKey, value }) => [metricKey, value])).toEqual([
+        ["linkedin.followers", 100], ["linkedin.followers", 99], ["linkedin.followers", 99], ["linkedin.followers", 100],
+      ]);
+      expect(result.groups[0].checks).toEqual([{ ok: true, text: `Changes in LinkedIn followers match the "${header}" column on all 3 days.` }]);
+      expect(result.notUsed[0].reason).toContain("Signed changes");
+    }
   });
 
   it("asks which platform when a shared header's rows name none", () => {
@@ -321,9 +349,39 @@ Instagram,2026-10-08,73,900
     const result = read("Date,Post ID,Viewers\n2026-10-14,post-a,38\n2026-10-15,,25\n2026-10-15,post-b,49", "instagram.csv");
     expect(result.values.map(({ metricKey, date, value }) => [metricKey, date, value])).toEqual([["instagram.viewers", "2026-10-15", 25]]);
     expect(result.notUsed).toEqual([
-      { item: "Instagram Viewers on 2026-10-14", reason: "Viewers for an individual post can't be used as the account's daily count" },
-      { item: "Instagram Viewers on 2026-10-15", reason: "Viewers for an individual post can't be used as the account's daily count" },
+      { item: "Instagram row on 2026-10-14", reason: "An individual post cannot be used as the account's daily activity" },
+      { item: "Instagram row on 2026-10-15", reason: "An individual post cannot be used as the account's daily activity" },
     ]);
+  });
+
+  it("rejects multi-day and per-post rows before they can become daily values, questions or log entries", () => {
+    const csv = [
+      "date,window,post_id,views,likes,reach,views_lifetime,likes_per_post,views_last_7_days",
+      "2026-10-14,Last 7 days,,700,70,600,27,4,700",
+      "2026-10-14,,post-a,300,40,200,27,4,700",
+      "2026-10-14,Daily,,20,5,13,27,4,700",
+    ].join("\n");
+    const result = read(csv, "instagram.csv");
+    expect(result.values.map(({ metricKey, value }) => [metricKey, value])).toEqual([
+      ["instagram.views", 20], ["instagram.likes", 5], ["instagram.reach", 13],
+    ]);
+    expect(result.questions).toEqual([]);
+    expect(result.logs).toEqual([]);
+    expect(result.notUsed).toHaveLength(5);
+    expect(pairs("date,end_date,instagram_views\n2026-10-14,2026-10-16,890")).toEqual([]);
+    expect(pairs("date,metric,value\n2026-10-14,lifetime_views,410\n2026-10-14,views,20", "instagram.csv")).toEqual([
+      ["instagram.views", "2026-10-14", 20],
+    ]);
+  });
+
+  it("doesn't turn a missing payment or an incomplete per-caller sum into a daily total", () => {
+    const [log] = read("date,amount\n2026-10-14,100\n2026-10-14,\n2026-10-15,50\n2026-10-15,0", "sales.csv").logs;
+    const counted = countLog(log, [{ metricKey: "revenue.cash_collected", columnId: null, equals: [], amountColumnId: "c0" }], metrics);
+    expect(counted.values).toEqual([expect.objectContaining({ date: "2026-10-15", value: 50 })]);
+    expect(counted.refused[0].reason).toContain("2026-10-14");
+    const result = read("date,caller,dials\n2026-10-14,A,12\n2026-10-14,B,\n2026-10-15,A,0", "cold-calls.csv");
+    expect(result.values).toEqual([expect.objectContaining({ date: "2026-10-15", value: 0 })]);
+    expect(result.groups[0].checks[0]).toMatchObject({ ok: false });
   });
 
   it("never reads a list of people, and never hands it on", () => {
@@ -352,9 +410,302 @@ Instagram,2026-10-08,73,900
     expect(readDailyTable("Reach jumped to 2,219 on October 8 after the reel.", "notes.txt", metrics)).toBeNull();
   });
 
+  it("keeps ISO timestamps but refuses ranges, loose date suffixes and conflicting slash date conventions", () => {
+    const csv = [
+      "date,instagram_views",
+      "2026-10-09 to 2026-10-16,420",
+      "2026-10-10 through 2026-10-12,250",
+      "2026-10-11 report total,100",
+      "Since October 12 2026,200",
+      "10/13/2026,30", "14/10/2026,29", "01/10/2026,36",
+      "2026-10-15T23:14:15.000-05:00,3",
+      "2026-10-16 10:45:00,2",
+    ].join("\n");
+    expect(pairs(csv)).toEqual([["instagram.views", "2026-10-15", 3], ["instagram.views", "2026-10-16", 2]]);
+  });
+
   it("splits CSV with quotes, tabs and semicolons", () => {
     expect(parseTable("a,\"b, c\",\"say \"\"hi\"\"\"\n1,2,3")).toEqual([["a", "b, c", "say \"hi\""], ["1", "2", "3"]]);
     expect(parseTable("a\tb\n1\t2")).toEqual([["a", "b"], ["1", "2"]]);
     expect(parseTable("a;b\n1;2")).toEqual([["a", "b"], ["1", "2"]]);
+  });
+});
+
+describe("spreadsheet structure and units", () => {
+  it.each([",", ";", "\t"])("ignores other separators inside quoted cells with delimiter %j", (delimiter) => {
+    const other = delimiter === "," ? ";" : ",";
+    const csv = [
+      ["date", "views", "notes"].join(delimiter),
+      ["2026-10-14", '"1,207"', '"a' + other.repeat(20) + 'b"'].join(delimiter),
+      "",
+      ["2026-10-15", "0", '"first line\nsecond ""line"""'].join(delimiter),
+    ].join("\r\n");
+    expect(pairs("\uFEFF" + csv, "instagram.csv")).toEqual([
+      ["instagram.views", "2026-10-14", 1207], ["instagram.views", "2026-10-15", 0],
+    ]);
+  });
+
+  it("refuses shifted values and malformed quoting without losing earlier good rows", () => {
+    const result = read('date,cash_collected,deals_won\n2026-10-13,"$1,250.35",3\n2026-10-14,1,250,2\n2026-10-15,"1"23,3\n2026-10-16,"20');
+    expect(result.values.map(({ date, value }) => [date, value])).toEqual([["2026-10-13", 1250.35], ["2026-10-13", 3]]);
+    expect(result.notUsed).toHaveLength(3);
+  });
+
+  it("accepts only consistent thousands groups and the correct unit", () => {
+    const result = pairs('date,instagram_views,cash_collected\n2026-10-13,1\u202f250,$20.50\n2026-10-14,1 23,1.00000001\n2026-10-15,$900,"1\n2"');
+    expect(result).toEqual([["instagram.views", "2026-10-13", 1250], ["revenue.cash_collected", "2026-10-13", 20.5]]);
+  });
+
+  it("checks every individual operand before summing a caller day", () => {
+    const csv = [
+      "date,rep,deals_won,cash_collected",
+      "2026-10-14,A,1.5,10.005", "2026-10-14,B,0.5,12.005",
+      "2026-10-15,A,-1,-10", "2026-10-15,B,3,30",
+      "2026-10-16,A,2,0.10", "2026-10-16,B,0,0.20",
+    ].join("\n");
+    expect(pairs(csv)).toEqual([["sales.deals_won", "2026-10-16", 2], ["revenue.cash_collected", "2026-10-16", 0.3]]);
+  });
+
+  it.each(["8,-2", "1.5,0.5", "8,\n2026-10-15,3,1", ",2"])("skips incomplete or invalid link and contact counts %s", (values) => {
+    expect(pairs(`date,link_taps,contact_taps\n2026-10-14,${values}`, "instagram.csv").filter(([, date]) => date === "2026-10-14")).toEqual([]);
+  });
+
+  it("treats a contact column with no value at all as no column", () => {
+    expect(pairs("date,link_taps,contact_taps\n2026-10-14,8,\n2026-10-15,3,", "instagram.csv")).toEqual([["instagram.profile_link_taps", "2026-10-14", 8], ["instagram.profile_link_taps", "2026-10-15", 3]]);
+  });
+
+  it("keeps only unambiguous dates when aliases or repeated headings disagree", () => {
+    const csv = [
+      "date,views,instagram.views,views",
+      "2026-10-14,12,40,12",
+      "2026-10-15,12,12,12",
+      "2026-10-16,,40,",
+    ].join("\n");
+    expect(pairs(csv, "instagram.csv")).toEqual([["instagram.views", "2026-10-15", 12], ["instagram.views", "2026-10-16", 40]]);
+  });
+
+  it("keeps daily period labels and rejects alternative period and post identifiers", () => {
+    const csv = [
+      "date,reporting_period,post_title,views,reach_ytd,views_last_quarter",
+      "2026-10-13,Day,,10,900,400",
+      "2026-10-14,Last 7 days,,100,900,400",
+      "2026-10-15,Day,Reel A,200,900,400",
+      "2026-10/16,Daily,,300,900,400",
+      "2026-10-17T00:00:00+99:99,Daily,,300,900,400",
+    ].join("\n");
+    const result = read(csv, "instagram.csv");
+    expect(result.values).toEqual([expect.objectContaining({ metricKey: "instagram.views", date: "2026-10-13", value: 10 })]);
+    expect(result.questions).toEqual([]);
+  });
+
+  it("never assigns a recognized channel to another platform because of an unknown row or a previous table", () => {
+    const channels = read("channel,date,views\nLinkedIn,2026-10-14,77\nUnknown,2026-10-15,20", "instagram.csv");
+    expect(channels.values).toEqual([]);
+    expect(channels.questions[0].candidates).toEqual(["linkedin.impressions"]);
+    const sections = pairs("date,reach,followers\n2026-10-14,21,31\n\ndate,impressions,followers\n2026-10-14,45,97");
+    expect(sections).toEqual([
+      ["instagram.reach", "2026-10-14", 21], ["instagram.followers", "2026-10-14", 31],
+      ["linkedin.impressions", "2026-10-14", 45], ["linkedin.followers", "2026-10-14", 97],
+    ]);
+  });
+
+  it("retains distinct calls with identical outcomes without exposing prospects", () => {
+    const result = read("date,prospect,outcome\n2026-10-14,Alex,Busy\n2026-10-14,Charlie,Busy", "cold-calls.csv");
+    expect(result.logs[0].rows).toBe(2);
+    expect(JSON.stringify(result.logs[0])).not.toMatch(/Alex|Charlie/);
+    expect(result.logs[0].columns[0].values).toEqual([{ value: "Busy", count: 2 }]);
+  });
+
+  it("retains numeric log columns with isolated invalid entries without revealing their raw values", () => {
+    const result = read("date,customer,company,amount\n2026-10-14,Alex,Acme,0.10\n2026-10-14,Alex,Acme,0.20\n2026-10-15,Charlie,Atlas,1.001");
+    expect(result.logs[0].columns).toEqual([{ id: "c0", header: "amount", numeric: true, values: null }]);
+    expect(JSON.stringify(result.logs[0])).not.toMatch(/Alex|Charlie|Acme|Atlas/);
+  });
+});
+
+describe("sheets that must never be saved in part", () => {
+  const cash = [{ metricKey: "revenue.cash_collected", columnId: null, equals: [], amountColumnId: "c1" }];
+  const day = (values: TableValue[]) => values.map((value) => [value.metricKey, value.date, value.value]);
+
+  it("counts every payment and call, whatever lead source each one names", () => {
+    const payments = read("date,source,cash_collected\n2026-10-14,LinkedIn,500\n2026-10-14,Referral,700\n2026-10-15,Referral,300", "sales.csv");
+    expect(payments.values).toEqual([]);
+    expect(day(countLog(payments.logs[0], cash, metrics).values)).toEqual([["revenue.cash_collected", "2026-10-14", 1200], ["revenue.cash_collected", "2026-10-15", 300]]);
+    const calls = read("date,source,outcome\n2026-10-14,LinkedIn,Positive\n2026-10-14,Google Maps,No answer\n2026-10-14,,No answer\n2026-10-15,LinkedIn,No answer", "cold-calls.csv");
+    expect(calls.logs).toMatchObject([{ source: "cold_calls", rows: 4 }]);
+    // One sale a day still reads directly.
+    expect(pairs("date,source,cash_collected\n2026-10-14,LinkedIn,500\n2026-10-15,Referral,300", "sales.csv")).toEqual([
+      ["revenue.cash_collected", "2026-10-14", 500], ["revenue.cash_collected", "2026-10-15", 300],
+    ]);
+  });
+
+  it.each([
+    ["different amounts", "LinkedIn,2700,500", "Instagram,73,300"],
+    ["equal amounts", "LinkedIn,2700,500", "Instagram,73,500"],
+    ["a source the charts don't track", "LinkedIn,2700,500", "Referral,,700"],
+  ])("leaves out sales that a platform column splits into %s", (_, first, second) => {
+    const result = read(`date,platform,followers,cash_collected\n2026-10-14,${first}\n2026-10-14,${second}\n2026-10-15,LinkedIn,2701,90`);
+    expect(result.values.some((value) => value.metricKey === "revenue.cash_collected")).toBe(false);
+    expect(result.values.filter((value) => value.metricKey === "linkedin.followers")).toHaveLength(2);
+    expect(result.notUsed).toContainEqual({ item: expect.stringMatching(/^Column "cash_collected"/), reason: "Split between platforms. These charts need one total for the day" });
+  });
+
+  it("never offers a split amount as the day's sales, and keeps a total given once or a running total repeated", () => {
+    const amount = read("date,platform,likes,amount\n2026-10-14,LinkedIn,,500\n2026-10-14,Instagram,5,300");
+    expect(amount.questions.flatMap((question) => question.candidates).filter((key) => /^(?:sales|revenue|cold_calls)\./.test(key))).toEqual([]);
+    const once = pairs("date,platform,followers,cash_collected,mrr\n2026-10-14,LinkedIn,2700,500,3000\n2026-10-14,Instagram,73,,3000");
+    expect(once).toContainEqual(["revenue.cash_collected", "2026-10-14", 500]);
+    expect(once.filter(([key]) => key === "revenue.mrr")).toEqual([["revenue.mrr", "2026-10-14", 3000], ["revenue.mrr", "2026-10-14", 3000]]);
+    // A cold-calls row fills call numbers even when the other platforms' rows say 0.
+    expect(pairs("date,platform,followers,dials\n2026-10-14,LinkedIn,2700,0\n2026-10-14,Cold calls,,40")).toEqual([
+      ["linkedin.followers", "2026-10-14", 2700], ["cold_calls.dials", "2026-10-14", 40],
+    ]);
+  });
+
+  it.each([
+    ["a weekly block", "\n\nweek,likes,comments\n2026-10-07,40,12", 5],
+    ["a weekly block on the same dates", "\n\nWeek starting,likes,comments\n2026-10-14,40,12", 5],
+    ["a titled list of posts", "\n\nTop posts\nPublished,Likes,Comments\n2026-10-10,140,12", 5],
+    ["a titled block of totals", "\n\nWeekly totals\n2026-10-07,40,12", 5],
+    ["another header with no blank line", "\nWeek starting,likes,comments\n2026-10-07,40,12", 4],
+    ["a note", "\n\nExported from Meta on 2026-10-17", 5],
+  ])("ends the daily table at %s", (_, below, line) => {
+    const result = read(`date,likes,comments\n2026-10-14,5,1\n2026-10-15,6,2${below}`, "instagram.csv");
+    expect(day(result.values)).toEqual([
+      ["instagram.likes", "2026-10-14", 5], ["instagram.comments", "2026-10-14", 1],
+      ["instagram.likes", "2026-10-15", 6], ["instagram.comments", "2026-10-15", 2],
+    ]);
+    expect(result.notUsed).toEqual([{ item: expect.stringMatching(new RegExp(`^From row ${line}, "`)), reason: "Another table or section without a daily date column, so this part wasn't read" }]);
+  });
+
+  it("reads on after blank lines, totals, units and a row that is missing its date", () => {
+    const days = [["instagram.likes", "2026-10-14", 5], ["instagram.likes", "2026-10-15", 6]];
+    expect(pairs("date,likes\n\n2026-10-14,5\n\n\n2026-10-15,6", "instagram.csv")).toEqual(days);
+    expect(pairs("date,likes\n2026-10-14,5\n\nTotal,5\n2026-10-15,6", "instagram.csv")).toEqual(days);
+    expect(pairs("date,likes\n(UTC),count\n2026-10-14,5\n2026-10-15,6", "instagram.csv")).toEqual(days);
+    expect(pairs("date,platform,likes\n2026-10-14,Instagram,5\nTBD,Instagram,pending\n2026-10-15,Instagram,6")).toEqual(days);
+  });
+
+  it("ignores trailing commas but still refuses a row whose numbers have shifted", () => {
+    const result = read("date,platform,likes\n2026-10-14,instagram,5,\n2026-10-15,instagram,6,,\n\n2026-10-16,instagram,1,250");
+    expect(day(result.values)).toEqual([["instagram.likes", "2026-10-14", 5], ["instagram.likes", "2026-10-15", 6]]);
+    expect(result.notUsed).toEqual([{ item: "Row 5", reason: "More cells than headings. Put quotes around numbers or notes containing commas." }]);
+  });
+
+  it("reads an account's own daily sheet, and asks about a sheet with one payment a day", () => {
+    expect(pairs("date,platform,account_name,status,followers,likes\n2026-10-14,instagram,ajani,final,73,5\n2026-10-15,instagram,ajani,final,74,6")).toHaveLength(4);
+    const single = read("date,client,amount\n2026-10-14,Smith,500\n2026-10-15,Oak,300");
+    expect(single.questions.map((question) => [question.header, question.cells.map((cell) => cell.value)])).toEqual([["amount", [500, 300]]]);
+    // Two clients on one day are two events, even with equal numbers.
+    expect(read("date,client,amount\n2026-10-14,Smith,500\n2026-10-14,Oak,500").logs[0].rows).toBe(2);
+    expect(pairs("date,client,deals_won\n2026-10-14,Smith,1\n2026-10-14,Oak,1")).toEqual([]);
+  });
+
+  it("uses the date beside a weekday, and never takes 1.000 for one", () => {
+    expect(pairs("Day,Date,Likes\nWednesday,2026-10-14,5\nThursday,2026-10-15,6", "instagram.csv")).toEqual([["instagram.likes", "2026-10-14", 5], ["instagram.likes", "2026-10-15", 6]]);
+    expect(["1.000", "12.500", "-1.000", "$1.250"].map((raw) => parseNumber(raw))).toEqual([null, null, null, null]);
+    expect(["1.5", "1.50", "0.500", "1,250.500", "1,250"].map((raw) => parseNumber(raw))).toEqual([1.5, 1.5, 0.5, 1250.5, 1250]);
+  });
+
+  it("keeps business and account names out of what the AI agent sees", () => {
+    const [log] = read("date,business,owner,outcome\n2026-10-14,Smith Roofing,Dana,Busy\n2026-10-14,Smith Roofing,Dana,Busy\n2026-10-14,Oak Cafe,Lee,Interested", "cold-calls.csv").logs;
+    expect(log.rows).toBe(3);
+    expect(log.columns.map((column) => column.header)).toEqual(["outcome"]);
+    expect(JSON.stringify(log)).not.toMatch(/Smith|Oak|Dana|Lee/);
+  });
+});
+
+describe("files people really keep", () => {
+  const studio = "Date,Views,Watch time (hours),Subscribers,Impressions,Impressions click-through rate (%)\n2026-10-14,120,4.1234,1,900,4.2\n2026-10-15,130,6.2517,2,950,4.0";
+  const table = "date,followers,likes,comments\n2026-10-14,100,3,1\n2026-10-15,101,4,2\n";
+  const markdown = "| Date | Followers | Likes |\n|---|---|---|\n| 2026-10-14 | 100 | 3 |\n";
+  const sources = (text: string, file?: string) => [...new Set(read(text, file).values.map((value) => value.metricKey.split(".")[0]))];
+  const dials = (text: string) => read(text, "cold-calls.csv").values.filter((value) => value.metricKey === "cold_calls.dials").map((value) => [value.date.slice(8), value.value]);
+
+  it("reads YouTube Studio's own table as YouTube, never LinkedIn or Instagram", () => {
+    expect(pairs(studio, "Table data.csv")).toEqual([["youtube.views", "2026-10-14", 120], ["youtube.views", "2026-10-15", 130]]);
+    expect(pairs("Date,Views,Impressions\n2026-10-14,120,900", "Table data.csv")).toEqual([]);
+  });
+
+  it("never takes a signed change as a running total", () => {
+    for (const [file, header] of [["instagram.csv", "followers"], ["youtube.csv", "total subscribers"], ["reddit.csv", "karma"], ["revenue.csv", "mrr"]]) {
+      const result = read(`date,${header}\n2026-10-14,+60\n2026-10-15,+1`, file);
+      expect(result.values).toEqual([]);
+      expect(result.notUsed).toHaveLength(2);
+    }
+    expect(read("date,followers\n2026-10-14,+3").questions).toEqual([]);
+  });
+
+  it("takes the platform from a plain heading or the file name, never from a passing remark", () => {
+    expect(sources(`LinkedIn is not connected\n\nDaily table\n\n${table}`, "instagram-daily.csv")).toEqual(["instagram"]);
+    expect(sources(`Same layout as the Instagram file\n\nPage: Ajani Automation\n\n${table}`, "linkedin.csv")).toEqual(["linkedin"]);
+    expect(sources(`# Instagram and LinkedIn\n\n## Instagram\n\n${markdown}\nInstagram grew faster than LinkedIn.\n\n## LinkedIn\n\n${markdown}`, "report.md")).toEqual(["instagram", "linkedin"]);
+    // A remark that contradicts the file name settles nothing.
+    expect(pairs(`LinkedIn is not connected\n${table}`, "instagram.csv").some(([key]) => String(key).startsWith("linkedin."))).toBe(false);
+  });
+
+  it("reads a day's totals even when the sheet names people, and still lists repeated payments", () => {
+    expect(dials("Date,Name,Dials,Status\n2026-10-14,David,40,Done\n2026-10-15,David,35,Done")).toEqual([["14", 40], ["15", 35]]);
+    expect(pairs("date,transaction_id,cash_collected\n2026-10-14,T1,500\n2026-10-15,T2,300", "payments.csv")).toHaveLength(2);
+    expect(read("date,transaction_id,cash_collected\n2026-10-14,T1,500\n2026-10-14,T2,500", "payments.csv")).toMatchObject({ values: [], logs: [{ rows: 2 }] });
+    // An unpaid row beside a paid one is never read as cash without a decision.
+    expect(pairs("date,client,status,cash_collected\n2026-10-14,Oak,Paid,500\n2026-10-15,Elm,Unpaid,300", "payments.csv")).toEqual([]);
+  });
+
+  it.each(["Weekend,off,off", "Christmas,closed,", "Sat,off,off\nSun,off,off"])("reads on after the remark %j", (remark) => {
+    expect(dials(`date,dials,positive\n2026-10-14,40,3\n${remark}\n2026-10-17,35,2\n2026-10-18,30,1`)).toEqual([["14", 40], ["17", 35], ["18", 30]]);
+  });
+
+  it.each(["closed,,", ",,", "~40,2,4"])("reads on after a remark when the next day is %j", (next) => {
+    expect(dials(`date,dials,positive,neutral\n2026-10-13,41,3,5\n2026-10-14,40,3,5\nWeekend,off,off,off\n2026-10-17,${next}\n2026-10-18,35,2,4\n2026-10-19,30,1,3`)).toEqual([["13", 41], ["14", 40], ["18", 35], ["19", 30]]);
+  });
+
+  it.each([["paid", "Yes", "No"], ["Paid?", "Yes", "No"], ["invoice", "Paid", "Unpaid"], ["money in", "Received", "Pending"]])("tells the AI agent which payments under %j aren't paid", (header, yes, no) => {
+    const [log] = read(`date,client,amount,${header}\n2026-10-14,Oak,500,${yes}\n2026-10-14,Elm,300,${no}\n2026-10-15,Oak,200,${yes}\n2026-10-15,Elm,100,${yes}`, "payments.csv").logs;
+    expect(log.columns.find((column) => column.header === header)?.values).toEqual([{ value: yes, count: 3 }, { value: no, count: 1 }]);
+  });
+
+  it("asks when a list of platforms stands above one table", () => {
+    const result = read(`Platforms\nInstagram\nLinkedIn\n\n${table}`, "daily.csv");
+    expect(result.values).toEqual([]);
+    expect(result.questions.length).toBeGreaterThan(0);
+  });
+
+  it("does not read a second table as more days", () => {
+    expect(dials("date,dials,positive\n2026-10-14,40,3\nPosted,Format,Owner\n2026-10-15,7,8")).toEqual([["14", 40]]);
+    expect(dials("date,dials,positive\n2026-10-14,40,3\n2026-10-15,41,3\nGoal,plan,plan\n2026-10-14,7,8")).toEqual([["14", 40], ["15", 41]]);
+  });
+
+  it("reads a daily sheet that notes the day's post, but not a list of posts", () => {
+    expect(pairs("date,followers,post url\n2026-10-14,100,\n2026-10-15,101,https://instagram.com/p/b", "instagram.csv")).toHaveLength(2);
+    expect(pairs("date,posts published,post link\n2026-10-14,1,https://linkedin.com/a\n2026-10-15,0,", "linkedin.csv")).toHaveLength(2);
+    expect(pairs("date,likes,post url\n2026-10-14,100,https://instagram.com/p/a", "instagram.csv")).toEqual([]);
+  });
+
+  it.each(["2026-10-14 Wed", "2026-10-14 (Wednesday)", "2026-10-14 12:00 AM", "2026-10-14 23:59 CST", "2026-10-14 00:00:00 UTC", "2026-10-14 00:00:00+00", "Weds, Oct 14, 2026"])("reads the date %j", (date) => {
+    expect(pairs(`date,likes\n"${date}",5`, "instagram.csv")).toEqual([["instagram.likes", "2026-10-14", 5]]);
+  });
+
+  it("leaves out only the days a source column really splits", () => {
+    expect(pairs("date,source,closer,sales_calls\n2026-10-14,LinkedIn,David,2\n2026-10-14,LinkedIn,Sam,3\n2026-10-15,LinkedIn,David,1", "sales.csv").map(([, , value]) => value)).toEqual([5, 1]);
+    const cash = read("date,source,cash_collected\n2026-10-14,LinkedIn,1500\n2026-10-15,LinkedIn,700\n2026-10-15,Instagram,300\n2026-10-16,Instagram,900", "revenue.csv");
+    expect(cash.values.map((value) => [value.date, value.value])).toEqual([["2026-10-14", 1500], ["2026-10-16", 900]]);
+    expect(cash.notUsed.some((note) => note.item.startsWith("Cash collected on 2026-10-15"))).toBe(true);
+    expect(read("date,source,outcome\n2026-10-14,LinkedIn,Busy\n2026-10-14,Cold call,Busy\n2026-10-14,Cold call,Interested", "cold-calls.csv").logs).toMatchObject([{ source: "cold_calls", rows: 3 }]);
+  });
+
+  it("copes with a day's period in hours, typed quotes, stray notes and how a day was entered", () => {
+    expect(pairs("date,period,reach\n2026-10-14,24h,50\n2026-10-15,24 hours,61", "instagram.csv")).toHaveLength(2);
+    expect(pairs('date,likes,notes\n2026-10-14,5,"Launch" day\n2026-10-15,6,', "instagram.csv")).toHaveLength(2);
+    expect(pairs("date,likes\n2026-10-14,5,good day\n2026-10-15,6", "instagram.csv")).toHaveLength(2);
+    expect(pairs("date,likes,comments\n2026-10-14,1,250,good day", "instagram.csv")).toEqual([]);
+    expect(pairs("date,followers,source\n2026-10-14,140,Instagram\n2026-10-15,141,Manual", "instagram.csv")).toHaveLength(2);
+  });
+
+  it("hands on text only from columns that sort rows into kinds", () => {
+    for (const header of ["who", "practice", "payer", "description", "lead company"]) {
+      const result = read(`date,${header},outcome\n2026-10-14,Ann Lee,Busy\n2026-10-14,Ann Lee,Interested\n2026-10-14,Oak Law,Busy`, "cold-calls.csv");
+      expect(result.logs[0].columns.map((column) => column.header)).toEqual(["outcome"]);
+    }
   });
 });

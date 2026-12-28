@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MetricDefinition, MetricUnit } from "@/lib/admin/metric-types";
 import { SAMPLE_DEFINITIONS } from "@/lib/admin/sample-data";
+import { answeredRows, mergeReports } from "@/lib/admin/report-merge";
 import { SOCIAL_COMBINED_CSV } from "@/lib/admin/testing/social-combined";
 
 const mocks = vi.hoisted(() => ({ generateText: vi.fn() }));
@@ -79,7 +80,7 @@ describe("checking the read rows", () => {
       ["revenue.cash_collected", "2026-10-14", 150000], ["youtube.watch_hours", "2026-10-14", 3.5],
     ]);
     expect(rows[0]).toMatchObject({ label: "Instagram followers", unit: "count", aggregation: "last", doubt: "The AI agent had to interpret a heading or label for this number." });
-    expect(rows[1].doubt).toBeNull();
+    expect(rows[1].doubt).toContain("original file");
     expect(rows[0].evidence.length).toBeLessThanOrEqual(140);
     expect(dropped).toEqual([]);
   });
@@ -192,7 +193,8 @@ describe("the agent's instructions", () => {
 
 describe("reading a file", () => {
   const environment = { ...process.env };
-  const sample = SAMPLE_DEFINITIONS;
+  // Historical fixtures also cover catalogs predating the daily LinkedIn gains metric.
+  const sample = SAMPLE_DEFINITIONS.filter((item) => item.key !== "linkedin.new_followers");
   beforeEach(() => {
     mocks.generateText.mockReset();
     delete process.env.REPORT_IMPORT_MODEL;
@@ -219,19 +221,19 @@ describe("reading a file", () => {
     notUsed: [{ item: "Views, last 30 days: 9,329", reason: "A 30-day total, not a daily number" }],
   };
 
-  it("sends a PDF whole to the agent and keeps the numbers it is sure of, the rest unticked or out", async () => {
+  it("sends a PDF whole to the agent and requires a check even when the agent is certain", async () => {
     mocks.generateText.mockResolvedValue({ output: document });
     const result = await extractReportValues({ bytes: PDF, fileName: "report.pdf", metrics: catalog, today });
 
     expect(result).toMatchObject({
       status: "ok", method: "ai", agent: "used", reportDate: "2026-10-17", provider: "anthropic", model: "claude-opus-5-5",
-      note: "Read 2 numbers (Instagram 2 across 2 days). A Muse summary of the Instagram account up to 2026-10-17.",
+      note: "Read 2 numbers (Instagram 2 across 2 days).",
       rows: [
         { metricKey: "instagram.followers", value: 73, doubt: "The AI agent had to interpret a heading or label for this number." },
-        { metricKey: "instagram.reach", date: "2026-10-08", value: 2219, doubt: null },
+        { metricKey: "instagram.reach", date: "2026-10-08", value: 2219, doubt: expect.stringContaining("original file") },
       ],
       questions: [], groups: [],
-      notUsed: [{ item: "Views, last 30 days: 9,329" }],
+      notUsed: [{ item: "1 uncertain reading" }, { item: "Views, last 30 days: 9,329" }],
       dropped: [{ reason: "The date is in the future" }],
     });
     const call = mocks.generateText.mock.calls[0][0];
@@ -249,6 +251,26 @@ describe("reading a file", () => {
     mocks.generateText.mockResolvedValue({ output: { ...document, fileSummary: "Instagram had 9,329 views." } });
     const result = await extractReportValues({ bytes: PDF, fileName: "report.pdf", metrics: catalog, today });
     expect(result).toMatchObject({ note: "Read 2 numbers (Instagram 2 across 2 days)." });
+  });
+
+  it("rejects even certain AI readings when the citation describes another day, a period, a post or a net change", async () => {
+    const count = (metricKey: string, evidence: string) => ({ metricKey, date: today, value: 50, evidence, confidence: "certain" });
+    mocks.generateText.mockResolvedValue({ output: { ...document, values: [
+      count("instagram.reach", "Last 7 days: 50 accounts reached"),
+      count("instagram.reach", "Oct 8 – Oct 17: 50 accounts reached"),
+      count("instagram.reach", "2026-10-08 to 2026-10-17: 50 accounts reached"),
+      count("instagram.reach", "Lifetime reach 50"),
+      count("instagram.reach", "Post ID 103, reach 50"),
+      count("instagram.reach", "2026-10-15: 50 accounts reached"),
+      count("instagram.reach", "Instagram reach: 1,001"),
+      count("instagram.followers", "New followers 50"),
+      count("linkedin.new_followers", "Net followers 50"),
+      count("instagram.reach", "2026-10-17: 50 accounts reached"),
+    ] } });
+    const result = await extractReportValues({ bytes: PDF, fileName: "report.pdf", metrics: [...catalog, metric("linkedin.new_followers")], today });
+    if (result.status !== "ok") throw new Error("expected ok");
+    expect(result.dropped).toHaveLength(9);
+    expect(result.rows).toEqual([expect.objectContaining({ metricKey: "instagram.reach", value: 50, evidence: "2026-10-17: 50 accounts reached" })]);
   });
 
   it("reads a day-by-day spreadsheet itself, without calling the model", async () => {
@@ -302,6 +324,36 @@ describe("reading a file", () => {
     ]);
   });
 
+  it("keeps LinkedIn daily gains separate from totals and still asks about views and interactions", async () => {
+    const metrics = SAMPLE_DEFINITIONS;
+    const csv = [
+      "platform,date,followers,new_followers,views,interactions",
+      "instagram,2026-10-14,,7,50,2",
+      "linkedin,2026-10-14,100,3,10,0",
+      "linkedin,2026-10-15,101,1,20,2",
+      "linkedin,2026-10-16,101,0,30,3",
+      "linkedin,2026-10-17,103,2,40,4",
+    ].join("\n");
+    const file = "combined.csv";
+    const result = await extractReportValues({ bytes: encode(csv), fileName: file, metrics, today });
+    if (result.status !== "ok") throw new Error("expected ok");
+    expect(mocks.generateText).not.toHaveBeenCalled();
+    expect(result.rows).toHaveLength(10);
+    expect(result.rows.filter((row) => row.metricKey === "linkedin.new_followers").map((row) => [row.aggregation, row.value])).toEqual([
+      ["sum", 3], ["sum", 1], ["sum", 0], ["sum", 2],
+    ]);
+    expect(result.rows.filter((row) => row.metricKey === "linkedin.followers").map((row) => row.value)).toEqual([100, 101, 101, 103]);
+    expect(result.groups.find((group) => group.source === "linkedin")?.checks).toEqual([expect.objectContaining({ ok: true })]);
+    const merged = mergeReports([{ file, result }]);
+    expect(merged.questions.map((q) => q.header)).toEqual(["views", "interactions"]);
+    const answers = new Map(merged.questions.map((question) => [question.key, question.choices[0].metricKey]));
+    const extra = answeredRows(merged, answers, today);
+    expect(extra.rows).toHaveLength(8);
+    expect(extra.dropped).toEqual([]);
+    const schema = reportSaveSchema(today, new Map(metrics.map((m) => [m.key, m.unit])));
+    expect(schema.safeParse([...merged.rows, ...extra.rows].map(({ metricKey, date, value }) => ({ metricKey, date, value }))).success).toBe(true);
+  });
+
   it("imports a dated Instagram follower snapshot and exact daily reach including zero", async () => {
     const csv = [
       "platform,date,followers,reach,new_followers",
@@ -343,7 +395,7 @@ describe("reading a file", () => {
       ["instagram.viewers", "2026-10-13", 21], ["instagram.viewers", "2026-10-14", 0],
       ["instagram.views", "2026-10-13", 53], ["instagram.views", "2026-10-14", 12], ["instagram.views", "2026-10-15", 5],
     ]);
-    expect(result.notUsed).toContainEqual({ item: "Instagram Viewers on 2026-10-15", reason: "A unique count for a whole period can't be split into days" });
+    expect(result.notUsed).toContainEqual({ item: "Instagram row on 2026-10-15", reason: "A period total cannot be used as daily activity" });
   });
 
   it("asks the document reader to report only explicitly labelled daily Instagram viewers", async () => {
@@ -434,9 +486,17 @@ describe("reading a file", () => {
     expect(result.notUsed[0]).toEqual({ item: "A list of 5 rows (Cold calls)", reason: "Counting a list needs the AI agent, which isn't available right now" });
   });
 
+  it("uses the gateway model ID for summaries even with a legacy override, then falls back to direct Claude", async () => {
+    process.env.AI_PRIMARY_PROVIDER = "gateway";
+    process.env.REPORT_IMPORT_MODEL = " anthropic/claude-opus-5-5 ";
+    mocks.generateText.mockRejectedValueOnce(new Error("unavailable")).mockResolvedValueOnce({ output: { factIds: [], warningIds: [] } });
+    expect(await concludeImport({ facts: [], warnings: [] })).toMatchObject({ provider: "anthropic", model: "claude-opus-5-5" });
+    expect(mocks.generateText.mock.calls[0][0].model).toMatchObject({ provider: "gateway", modelId: "anthropic/claude-opus-5.5" });
+  });
+
   it("tries the next provider when one fails, and reports a clean error when all do", async () => {
     mocks.generateText.mockRejectedValueOnce(new Error("overloaded")).mockResolvedValueOnce({ output: document });
-    expect(await extractReportValues({ bytes: PDF, fileName: "r.pdf", metrics: catalog, today })).toMatchObject({ status: "ok", provider: "vercel_ai_gateway" });
+    expect(await extractReportValues({ bytes: PDF, fileName: "r.pdf", metrics: catalog, today })).toMatchObject({ status: "ok", provider: "vercel_ai_gateway", model: "anthropic/claude-opus-5.5" });
 
     mocks.generateText.mockReset().mockRejectedValue(new Error("down"));
     expect(await extractReportValues({ bytes: PDF, fileName: "r.pdf", metrics: catalog, today })).toEqual({ status: "error", code: "ai_unavailable" });
@@ -472,17 +532,17 @@ describe("the agent's conclusion", () => {
   afterEach(() => vi.restoreAllMocks());
 
   it("gets every number from the facts code worked out", async () => {
-    mocks.generateText.mockResolvedValue({ output: { note: "Views went from {f1} to {f2} ({f3}).", cautions: ["Instagram followers aren't in this file.", "Views rose 3x."] } });
+    mocks.generateText.mockResolvedValue({ output: { factIds: ["f3"], warningIds: ["w1", "w2", "Views rose 3x."] } });
     expect(await concludeImport({ facts, warnings: ["Instagram's rows leave followers blank."] })).toMatchObject({
-      note: "Views went from 2,086 to 7,243 (3.5×).", cautions: ["Instagram followers aren't in this file."],
+      note: "Instagram views, second half against the first — 3.5×.", cautions: ["Instagram's rows leave followers blank."],
     });
     const call = mocks.generateText.mock.calls[0][0];
-    expect(JSON.parse(call.messages[0].content[0].text)).toEqual({ facts, warnings: ["Instagram's rows leave followers blank."] });
+    expect(JSON.parse(call.messages[0].content[0].text)).toEqual({ facts, warnings: [{ id: "w1", text: "Instagram's rows leave followers blank." }] });
     expect(call).toMatchObject({ maxOutputTokens: 2_000, providerOptions: { anthropic: { effort: "low" } } });
   });
 
   it("is dropped when the agent types a number, and missing when the agent can't be reached", async () => {
-    mocks.generateText.mockResolvedValue({ output: { note: "Views rose 3x.", cautions: [] } });
+    mocks.generateText.mockResolvedValue({ output: { factIds: ["Views rose 3x."], warningIds: [] } });
     expect(await concludeImport({ facts, warnings: [] })).toMatchObject({ note: null });
     mocks.generateText.mockReset().mockRejectedValue(new Error("down"));
     expect(await concludeImport({ facts, warnings: [] })).toBeNull();

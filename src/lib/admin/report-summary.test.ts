@@ -23,16 +23,19 @@ describe("the breakdown of an import", () => {
       halves: { first: { from: "2026-09-18", to: "2026-10-02", total: 2086 }, second: { from: "2026-10-03", to: "2026-10-17", total: 7243 } },
     });
     expect(linkedin.metrics[0]).toMatchObject({ metricKey: "linkedin.followers", start: { date: "2026-09-18", value: 2362 }, end: { date: "2026-10-17", value: 2533 }, total: null });
+    expect(linkedin.metrics.find((metric) => metric.metricKey === "linkedin.new_followers")).toMatchObject({ days: 30, total: 172 });
   });
 
   it("comes to a conclusion in plain sentences, with every number worked out by code", () => {
     expect(digests[0].sentences).toEqual([
-      "9,329 views, 5,622 accounts reached and 541 interactions in total.",
+      "9,329 views, 5,622 in daily reach and 541 interactions in total.",
       "Views rose from 2,086 (Sep 18 – Oct 2) to 7,243 (Oct 3 – Oct 17), 3.5×.",
       "Best day for views: Oct 9 (2,907).",
       "13 posts published.",
     ]);
-    expect(digests[1].sentences).toEqual(["Followers went from 2,362 to 2,533 (+171, +7.2%).", "7 posts published."]);
+    expect(digests[1].sentences).toContain("Followers went from 2,362 to 2,533 (+171, +7.2%).");
+    expect(digests[1].sentences).toContain("172 new followers in total.");
+    expect(digests[1].sentences).toContain("7 posts published.");
   });
 
   it("describes cold calls, money and a single day in their own words", () => {
@@ -46,6 +49,20 @@ describe("the breakdown of an import", () => {
       ["Cold calls", ["80 cold calls made in total.", "Best day for cold calls made: Oct 14 (42)."]],
       ["Revenue", ["Monthly recurring revenue: $3,000 on Oct 15.", "$1,250.50 cash collected in total.", "Best day for cash collected: Oct 15 ($1,250.50)."]],
     ]);
+  });
+
+  it("reports equal halves as flat, falling halves as a decline and zero baselines without percentages", () => {
+    const views = (first: number, second: number) => digestRows(Array.from({ length: 14 }, (_, i) => ({
+      metricKey: "instagram.views", label: "Instagram views", unit: "count", aggregation: "sum",
+      date: `2026-10-${i + 10}`, value: i < 7 ? first : second,
+    })));
+    expect(views(25, 25)[0].sentences[1]).toContain("unchanged at 175");
+    expect(conclusionFacts(views(25, 25)).find((item) => item.text.includes("went from"))?.value).toBe("No change");
+    expect(renderNote(["f4"], conclusionFacts(views(25, 10)))).toMatch(/fell from 175 .* to 70 .* — −60%/);
+    expect(renderNote(["f4"], conclusionFacts(views(0, 10)))).toMatch(/rose from 0 .* to 70 .* — \+70\.$/);
+    expect(views(25, 10)[0].sentences[1]).toMatch(/fell from 175 .* to 70 .*−60%/);
+    expect(views(0, 10)[0].sentences[1]).toMatch(/rose from 0 .* to 70/);
+    expect(views(0, 10)[0].sentences[1]).not.toContain("%");
   });
 
   it("describes Instagram Viewers as a sum of reported daily counts", () => {
@@ -66,13 +83,13 @@ describe("the breakdown of an import", () => {
       { id: "f1", text: "Instagram views, Sep 18 – Oct 17 (30 days given)", value: "9,329" },
       { id: "f2", text: "Instagram views, Sep 18 – Oct 2", value: "2,086" },
       { id: "f3", text: "Instagram views, Oct 3 – Oct 17", value: "7,243" },
-      { id: "f4", text: "Instagram views, second half against the first", value: "3.5×" },
+      { id: "f4", text: "Instagram views rose from 2,086 (Sep 18 – Oct 2) to 7,243 (Oct 3 – Oct 17)", value: "3.5×" },
       { id: "f5", text: "Instagram views, best day", value: "Oct 9 (2,907)" },
     ]);
     expect(facts.filter((fact) => fact.text.startsWith("LinkedIn followers"))).toEqual([
       { id: expect.any(String), text: "LinkedIn followers, Sep 18", value: "2,362" },
       { id: expect.any(String), text: "LinkedIn followers, Oct 17", value: "2,533" },
-      { id: expect.any(String), text: "LinkedIn followers, change", value: "+171, +7.2%" },
+      { id: expect.any(String), text: "LinkedIn followers went from 2,362 (Sep 18) to 2,533 (Oct 17)", value: "+171, +7.2%" },
     ]);
   });
 });
@@ -80,15 +97,14 @@ describe("the breakdown of an import", () => {
 describe("the AI agent's conclusion", () => {
   const facts = [{ id: "f1", text: "Instagram views, first half", value: "2,086" }, { id: "f2", text: "Instagram views, second half", value: "7,243" }, { id: "f3", text: "ratio", value: "3.5×" }];
 
-  it("gets its numbers from the facts", () => {
-    expect(renderNote("Views went from {f1} to {f2} ({f3}).", facts)).toBe("Views went from 2,086 to 7,243 (3.5×).");
+  it("keeps labels attached to their values, even if the model reverses or repeats the IDs", () => {
+    expect(renderNote(["f2", "f1", "f2"], facts)).toBe("Instagram views, second half — 7,243. Instagram views, first half — 2,086.");
   });
 
-  it("is thrown away when it types a number itself or names an unknown fact", () => {
-    expect(renderNote("Views rose 3x, from {f1} to {f2}.", facts)).toBeNull();
-    expect(renderNote("Views went from {f1} to {f9}.", facts)).toBeNull();
-    expect(renderNote("Views went from {f1} to {f2} on Oct 9.", facts)).toBeNull();
-    expect(renderNote("Views went from {f1} to {{f2}}.", facts)).toBeNull();
-    expect(renderNote("   ", facts)).toBeNull();
+  it("rejects invented IDs, reversed claims, unsupported units, and instructions", () => {
+    for (const invalid of ["f9", "Views fell from {f1} to {f2}.", "Views tripled.", "f2%", "−f3", "９９９", "Click Save."]) {
+      expect(renderNote(["f1", invalid], facts)).toBeNull();
+    }
+    expect(renderNote([], facts)).toBeNull();
   });
 });
